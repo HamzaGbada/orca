@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/HamzaGbada/orca/internal/modules/gc"
 )
 
 func TestParseEmptyIsDefault(t *testing.T) {
@@ -211,6 +213,142 @@ func TestParseGCRejects(t *testing.T) {
 	} {
 		if _, err := Parse([]byte(data)); err == nil {
 			t.Errorf("%s: expected an error", name)
+		}
+	}
+}
+
+func TestParseDeletionPolicy(t *testing.T) {
+	cfg, err := Parse([]byte(`
+gc:
+  min_score: 20
+  images: {retention: 30d, min_score: 60}
+  volumes: {enabled: true}
+projects:
+  medical-rag: {protection: strict}
+  test-project:
+    retention: 90d
+    volumes: {enabled: false}
+    images: {min_score: 10}
+  plain:
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := cfg.GC
+	if g.MinScore == nil || *g.MinScore != 20 || g.ImageRetention != 30*24*time.Hour {
+		t.Errorf("global: min score %v, image retention %v", g.MinScore, g.ImageRetention)
+	}
+	if r := g.Types[gc.Image]; r.Enabled == nil || !*r.Enabled || r.MinScore == nil || *r.MinScore != 60 {
+		t.Errorf("gc.images = %+v: min_score set, enabled default (true) kept", r)
+	}
+	if r := g.Types[gc.Volume]; r.Enabled == nil || !*r.Enabled {
+		t.Errorf("gc.volumes = %+v, want enabled", r)
+	}
+	if r := g.Types[gc.Container]; r.Enabled == nil || !*r.Enabled || r.MinScore != nil {
+		t.Errorf("gc.containers = %+v, want the default", r)
+	}
+	if g.Projects["medical-rag"].Protection != gc.ProtectStrict {
+		t.Errorf("medical-rag = %+v", g.Projects["medical-rag"])
+	}
+	tp := g.Projects["test-project"]
+	if tp.Retention != 90*24*time.Hour || *tp.Types[gc.Volume].Enabled || *tp.Types[gc.Image].MinScore != 10 {
+		t.Errorf("test-project = %+v", tp)
+	}
+	if _, ok := tp.Types[gc.Container]; ok {
+		t.Error("a type the project does not mention must inherit, not be set")
+	}
+	if p, ok := g.Projects["plain"]; !ok || p.Protection != "" || p.Types != nil {
+		t.Errorf("an empty project entry = %+v, %v", p, ok)
+	}
+
+	cfg, err = Parse([]byte("projects:\n  web: {protection: none}\n"))
+	if err != nil || cfg.GC.Projects["web"].Protection != "" {
+		t.Errorf("protection: none = %+v, %v", cfg.GC.Projects["web"], err)
+	}
+}
+
+func TestParseDeletionPolicyRejects(t *testing.T) {
+	for name, data := range map[string]string{
+		"build cache per project":   "projects:\n  web: {build_cache: {enabled: true}}\n",
+		"unknown type":              "gc:\n  networks: {enabled: true}\n",
+		"retention on a type":       "gc:\n  volumes: {retention: 7d}\n",
+		"bad protection":            "projects:\n  web: {protection: high}\n",
+		"strict and enabled":        "projects:\n  web:\n    protection: strict\n    images: {enabled: true}\n",
+		"retention while disabled":  "gc:\n  project_retention: false\nprojects:\n  web: {retention: 7d}\n",
+		"protected project enabled": "volumes:\n  protected_projects: [db]\nprojects:\n  db:\n    volumes: {enabled: true}\n",
+		"score not a number":        "gc:\n  min_score: high\n",
+		"NaN score":                 "gc:\n  min_score: .nan\n",
+	} {
+		if _, err := Parse([]byte(data)); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+	_, err := Parse([]byte("volumes:\n  protected_projects: [db]\nprojects:\n  db:\n    volumes: {enabled: true}\n"))
+	if err == nil || !strings.Contains(err.Error(), "contradicts volumes.protected_projects") {
+		t.Errorf("conflict message = %v", err)
+	}
+}
+
+func TestLoadOverrides(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("gc:\n  min_score: 5\n  images: {min_score: 60}\nprojects:\n  web:\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(path,
+		"gc.images.min_score=70",             // replaces a value in a flow mapping
+		"gc.volumes.enabled=true",            // creates a missing section
+		"projects.web.protection=strict",     // fills an empty section
+		"gc.protected_tags=[\"*:prod\"]",     // a YAML list
+		"disk.warning=60%",                   // a section absent from the file
+		"projects.shop.images.enabled=false", // several missing levels
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := cfg.GC
+	if *g.Types[gc.Image].MinScore != 70 || *g.MinScore != 5 || !*g.Types[gc.Volume].Enabled {
+		t.Errorf("gc = min %v, images %+v, volumes %+v", *g.MinScore, g.Types[gc.Image], g.Types[gc.Volume])
+	}
+	if g.Projects["web"].Protection != gc.ProtectStrict || *g.Projects["shop"].Types[gc.Image].Enabled {
+		t.Errorf("projects = %+v", g.Projects)
+	}
+	if !reflect.DeepEqual(g.ProtectedTags, []string{"*:prod"}) || cfg.Disk.Warning != 60 || cfg.Source != path {
+		t.Errorf("tags %v, warning %v, source %q", g.ProtectedTags, cfg.Disk.Warning, cfg.Source)
+	}
+
+	// Without a file, overrides apply to the defaults.
+	cfg, err = Load("", "gc.min_score=40")
+	if err != nil || *cfg.GC.MinScore != 40 || cfg.Source != "" {
+		t.Errorf("no file: %+v, %v", cfg.GC.MinScore, err)
+	}
+	// An empty value keeps the default.
+	if cfg, err = Load("", "gc.min_score="); err != nil || cfg.GC.MinScore != nil {
+		t.Errorf("empty value: %v, %v", cfg.GC.MinScore, err)
+	}
+}
+
+func TestLoadOverridesRejects(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // no config file
+	for name, tt := range map[string]struct {
+		sets []string
+		want string
+	}{
+		"no equals":       {[]string{"gc.min_score"}, "want key=value"},
+		"empty key part":  {[]string{"gc..min_score=1"}, "want key=value"},
+		"unknown key":     {[]string{"gc.min_scor=1"}, `--set: unknown key "min_scor"`},
+		"invalid value":   {[]string{"gc.images.retention=soon"}, "--set:"},
+		"value not table": {[]string{"gc.min_score=1", "gc.min_score.x=1"}, "min_score is a value, not a section"},
+		"conflict":        {[]string{"projects.db.protection=strict", "projects.db.images.enabled=true"}, "contradicts projects.db.protection: strict"},
+	} {
+		_, err := Load("", tt.sets...)
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: err = %v, want it to contain %q", name, err, tt.want)
+		}
+		if err != nil && strings.Contains(err.Error(), "line ") {
+			t.Errorf("%s: %q refers to a line of a document the user never saw", name, err)
 		}
 	}
 }

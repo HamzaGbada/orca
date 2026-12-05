@@ -118,6 +118,30 @@ func groups(p gc.Plan, class gc.Class, bySummary bool) []group {
 	return res
 }
 
+// skipped groups the SAFE and REVIEW candidates the deletion policy skips,
+// by type and reason.
+func skipped(p gc.Plan) []group {
+	var out []group
+	idx := map[string]int{}
+	for _, t := range typeOrder {
+		for _, c := range p.Candidates {
+			if c.Type != t || c.Deletion == nil || c.Deletion.Skip == "" {
+				continue
+			}
+			key := string(t) + "|" + c.Deletion.Skip
+			i, ok := idx[key]
+			if !ok {
+				i = len(out)
+				idx[key] = i
+				out = append(out, group{typ: t, summary: c.Deletion.Skip})
+			}
+			out[i].count++
+			out[i].bytes += c.ReclaimableSize
+		}
+	}
+	return out
+}
+
 func atLeast(b int64, exact bool) string {
 	if exact {
 		return size(b)
@@ -148,6 +172,13 @@ func writePlan(w io.Writer, p gc.Plan) {
 	}
 	for _, g := range review {
 		fmt.Fprintf(w, "  %-30s %-10s — %s\n", typeCount(g.typ, g.count), size(g.bytes), g.summary)
+	}
+
+	if skip := skipped(p); len(skip) > 0 {
+		fmt.Fprintf(w, "\nSKIPPED by the deletion policy (orca gc would not delete them; still counted below):\n")
+		for _, g := range skip {
+			fmt.Fprintf(w, "  %-30s %-10s — %s\n", typeCount(g.typ, g.count), size(g.bytes), g.summary)
+		}
 	}
 
 	fmt.Fprintf(w, "\nPROTECTED (will never be touched by this plan):\n")
@@ -195,7 +226,11 @@ func writePlanDetails(w io.Writer, p gc.Plan) {
 		} else if !c.ReclaimExact {
 			reclaim = "≥" + reclaim
 		}
-		fmt.Fprintf(w, "%-9s %-10s %-44s %-12s %6s  %s\n", c.Class, c.Type, truncate(c.Name, 44), reclaim, score, c.Summary)
+		why := c.Summary
+		if c.Deletion != nil && c.Deletion.Skip != "" {
+			why += "; skipped: " + c.Deletion.Skip
+		}
+		fmt.Fprintf(w, "%-9s %-10s %-44s %-12s %6s  %s\n", c.Class, c.Type, truncate(c.Name, 44), reclaim, score, why)
 	}
 }
 
@@ -319,6 +354,7 @@ func writeExplanation(w io.Writer, x gc.Explanation, whyNot bool) {
 			fmt.Fprintf(w, "It IS a candidate, because:\n")
 		}
 		bullets(w, c.Reasons)
+		writeDeletion(w, c)
 	case gc.StatusProtected:
 		fmt.Fprintf(w, "\nPROTECTED: never a candidate, because:\n")
 		bullets(w, c.Reasons)
@@ -363,6 +399,31 @@ func writeExplanation(w io.Writer, x gc.Explanation, whyNot bool) {
 	}
 	writeLinks(w, "Depends on", x.DependsOn)
 	writeLinks(w, "Used by", x.UsedBy)
+}
+
+// writeDeletion shows the deletion policy of a candidate and the setting
+// behind each value.
+func writeDeletion(w io.Writer, c *gc.Candidate) {
+	d := c.Deletion
+	if d == nil {
+		return
+	}
+	enabled := "no"
+	if d.Enabled {
+		enabled = "yes"
+	}
+	fmt.Fprintf(w, "Deletion policy (orca gc):\n")
+	fmt.Fprintf(w, "  - deletion enabled: %s (%s)\n", enabled, d.EnabledBy)
+	if d.MinScore == nil {
+		fmt.Fprintf(w, "  - minimum score: none set\n")
+	} else {
+		fmt.Fprintf(w, "  - minimum score: %g (%s); this candidate scores %.1f\n", *d.MinScore, d.MinScoreBy, c.Score)
+	}
+	if d.Skip != "" {
+		fmt.Fprintf(w, "  → orca gc would skip it: %s\n", d.Skip)
+	} else {
+		fmt.Fprintf(w, "  → the policy allows deleting it\n")
+	}
 }
 
 func bullets(w io.Writer, lines []string) {

@@ -15,7 +15,7 @@ Constants: `internal/shared/labels/labels.go`.
 | `com.orca.project` | project name | `medical-ai` | Logical project the resource belongs to. |
 | `com.orca.environment` | stage | `development` | Deployment stage: `development`, `staging`, `production`… |
 | `com.orca.owner` | person or team | `ml-platform` | Who is responsible for the resource. |
-| `com.orca.retention` | duration | `30d` | How long an unused resource should be kept. |
+| `com.orca.retention` | duration | `30d` | How long an unused resource should be kept. Keeps the whole project until this long after its last activity; `projects.<name>.retention` in the configuration does the same, and the longer of the two wins. |
 | `orca.gc.protected` | `true` | `true` | Marks the resource as a GC root: never collected. |
 | `orca.gc.persistent` | `true` | `true` | The volume holds data that must be kept (protected). |
 | `orca.gc.temporary` | `true` | `true` | The volume is disposable once no container uses it. |

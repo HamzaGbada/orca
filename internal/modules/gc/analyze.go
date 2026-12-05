@@ -53,6 +53,7 @@ func Analyze(inv inventory.Inventory, p Policy) (*Analysis, error) {
 	}
 	a.propagateDependencies()
 	a.score()
+	a.resolveDeletion()
 	a.Plan = a.assemble(inv)
 	return a, nil
 }
@@ -173,6 +174,9 @@ func (a *Analysis) describeImage(r *resource, c *Candidate) []reviewItem {
 		} else {
 			review = append(review, reviewItem{"built locally, can only be rebuilt", "built locally and never pushed: it can only be rebuilt"})
 		}
+	}
+	if a.policy.ImageRetention > 0 {
+		c.Reasons = append(c.Reasons, "outside the "+duration.Format(a.policy.ImageRetention)+" image retention")
 	}
 	if len(img.Containers) > 0 {
 		c.Reasons = append(c.Reasons, fmt.Sprintf("used only by %d stopped container(s) that are candidates too", len(img.Containers)))
@@ -415,9 +419,13 @@ func (a *Analysis) assemble(inv inventory.Inventory) Plan {
 			ProtectedTags:             append([]string{}, a.policy.ProtectedTags...),
 			ProjectRetention:          a.policy.ProjectRetention,
 			BuildCacheRetention:       duration.Format(a.policy.BuildCacheRetention),
+			ImageRetention:            duration.Format(a.policy.ImageRetention),
 			ReviewRecent:              duration.Format(a.policy.ReviewRecent),
 			ReviewLarge:               a.policy.ReviewLarge,
 			Weights:                   a.policy.Weights,
+			MinScore:                  a.policy.MinScore,
+			Types:                     a.policy.Types,
+			Projects:                  projectRefs(a.policy.Projects),
 		},
 		LayerSizes: inv.LayerSizes,
 		Warnings:   append([]string{}, inv.Warnings...),
@@ -573,6 +581,10 @@ func protectSummary(roots []Root) string {
 			return "project retention"
 		case RootCacheRetention:
 			return "build cache retention"
+		case RootImageRetention:
+			return "image retention"
+		case RootProjectProtection:
+			return "project protection"
 		}
 	}
 	return "protected"

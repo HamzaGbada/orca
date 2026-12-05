@@ -7,6 +7,36 @@ change CLI output and JSON fields.
 
 ## [Unreleased]
 
+Policy engine (start of Sprint 3). Still read-only: no command can delete or
+modify anything.
+
+### Added
+
+- **Deletion policy:** which SAFE and REVIEW candidates `orca gc` may delete,
+  per type (`gc.images`, `gc.containers`, `gc.volumes`, `gc.build_cache`:
+  `enabled`, `min_score`) and globally (`gc.min_score`). It never changes a
+  class. `orca plan` lists the candidates it would skip; `orca explain`
+  shows each value and the setting that decided it.
+- **Project policies** (`projects.<name>`): `protection: strict` protects
+  every container, image and volume of the project; `retention` keeps the
+  project after its last activity, like the `com.orca.retention` label;
+  per-type `enabled`/`min_score` overrides.
+- **Precedence:** explicit protection, then project, then type, then global.
+  Contradictory rules in the configuration are rejected with an error that
+  names both keys.
+- `gc.images.retention`: keep images created or used within a window (off by
+  default).
+- `--set key=value` (repeatable) overrides any configuration key for one run,
+  with the same validation as the file.
+- The plan file records the deletion policy per candidate (`deletion`) and
+  the new settings under `policy`.
+
+### Changed
+
+- **Volume deletion is disabled by default** (`gc.volumes.enabled: false`).
+  Classes are unchanged: volumes are still SAFE or REVIEW, and listed as
+  skipped.
+
 ## [0.3.0] - 2026-12-05
 
 GC planning (Sprint 2). Still read-only: no command can delete or modify

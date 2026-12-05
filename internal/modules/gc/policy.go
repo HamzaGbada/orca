@@ -11,6 +11,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
+	"sort"
 	"time"
 
 	"github.com/HamzaGbada/orca/internal/shared/duration"
@@ -31,6 +33,9 @@ type Policy struct {
 	// BuildCacheRetention keeps build cache records used within this window,
 	// and their parents (a policy root). 0 disables the policy root.
 	BuildCacheRetention time.Duration
+	// ImageRetention keeps images created or last used by a container
+	// within this window (a policy root). 0 disables the policy root.
+	ImageRetention time.Duration
 
 	// ReviewRecent sends candidates created or used within this window to
 	// REVIEW instead of SAFE. 0 disables the heuristic.
@@ -40,6 +45,57 @@ type Policy struct {
 	ReviewLarge int64
 
 	Weights Weights
+
+	// Deletion policy. It never changes a class: it decides which SAFE and
+	// REVIEW candidates orca gc may delete (see deletion.go for the
+	// precedence).
+
+	// MinScore is the global minimum score; nil sets none.
+	MinScore *float64
+	// Types are the per-type rules (gc.images, gc.containers, ...).
+	// DefaultPolicy sets Enabled for every deletable type.
+	Types map[Type]TypeRule
+	// Projects are the per-project rules (projects.<name>), by project name.
+	Projects map[string]ProjectPolicy
+}
+
+// TypeRule is the deletion rule of one resource type. A nil field inherits
+// from the next level.
+type TypeRule struct {
+	Enabled  *bool    `json:"enabled,omitempty"`
+	MinScore *float64 `json:"min_score,omitempty"`
+}
+
+// ProtectStrict protects every container, image and volume of a project.
+const ProtectStrict = "strict"
+
+// ProjectPolicy is the policy of one project.
+type ProjectPolicy struct {
+	// Protection is ProtectStrict or "" (none).
+	Protection string `json:"protection,omitempty"`
+	// Retention keeps every resource of the project until this long after
+	// its last activity, like the com.orca.retention label. 0 sets none.
+	Retention time.Duration `json:"retention,omitempty"`
+	// Types override the per-type rules for the project's resources.
+	Types map[Type]TypeRule `json:"types,omitempty"`
+}
+
+// DeletableTypes are the types a deletion rule applies to, in config order.
+var DeletableTypes = []Type{Image, Container, Volume, BuildCache}
+
+// ConfigKey is the configuration key of a type's rule.
+func ConfigKey(t Type) string {
+	switch t {
+	case Image:
+		return "images"
+	case Container:
+		return "containers"
+	case Volume:
+		return "volumes"
+	case BuildCache:
+		return "build_cache"
+	}
+	return string(t)
 }
 
 // Weights of the candidate score (see score.go).
@@ -60,10 +116,21 @@ func DefaultPolicy() Policy {
 		ReviewRecent:              24 * time.Hour,
 		ReviewLarge:               10 * 1000 * 1000 * 1000,
 		Weights:                   Weights{Reclaim: 0.5, Age: 0.3, Activity: 0.2, Ambiguity: 0.3},
+		// Volumes may hold data that exists nowhere else: deleting them
+		// needs an explicit opt-in.
+		Types: map[Type]TypeRule{
+			Image:      {Enabled: ptr(true)},
+			Container:  {Enabled: ptr(true)},
+			Volume:     {Enabled: ptr(false)},
+			BuildCache: {Enabled: ptr(true)},
+		},
 	}
 }
 
-// Validate checks the policy for impossible values.
+func ptr[T any](v T) *T { return &v }
+
+// Validate checks the policy for impossible values and for rules that
+// contradict each other.
 func (p Policy) Validate() error {
 	if p.ReviewLarge < 0 {
 		return fmt.Errorf("gc.review.large must not be negative")
@@ -77,6 +144,47 @@ func (p Policy) Validate() error {
 		if pat == "" {
 			return fmt.Errorf("gc.protected_tags: empty pattern")
 		}
+	}
+	if err := checkScore("gc.min_score", p.MinScore); err != nil {
+		return err
+	}
+	for _, t := range DeletableTypes {
+		if err := checkScore("gc."+ConfigKey(t)+".min_score", p.Types[t].MinScore); err != nil {
+			return err
+		}
+	}
+	for _, name := range sortedKeys(p.Projects) {
+		pp := p.Projects[name]
+		key := "projects." + name
+		if name == "" {
+			return fmt.Errorf("projects: empty project name")
+		}
+		if pp.Protection != "" && pp.Protection != ProtectStrict {
+			return fmt.Errorf("%s.protection: must be %q or \"none\", got %q", key, ProtectStrict, pp.Protection)
+		}
+		if pp.Retention > 0 && !p.ProjectRetention {
+			return fmt.Errorf("%s.retention is set but gc.project_retention is false, which turns project retention off", key)
+		}
+		for _, t := range DeletableTypes {
+			r, ok := pp.Types[t]
+			if !ok {
+				continue
+			}
+			tkey := key + "." + ConfigKey(t)
+			if pp.Protection == ProtectStrict && r.Enabled != nil && *r.Enabled {
+				return fmt.Errorf("%s.enabled: true contradicts %s.protection: strict", tkey, key)
+			}
+			if err := checkScore(tkey+".min_score", r.MinScore); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func checkScore(key string, s *float64) error {
+	if s != nil && (math.IsNaN(*s) || math.IsInf(*s, 0)) {
+		return fmt.Errorf("%s must be a number", key)
 	}
 	return nil
 }
@@ -116,4 +224,13 @@ func matchTag(pattern, ref string) bool {
 		p++
 	}
 	return p == len(pattern)
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

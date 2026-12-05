@@ -22,6 +22,8 @@ const (
 	RootProtectedTag       = "protected-tag"       // policy
 	RootProjectRetention   = "project-retention"   // policy
 	RootCacheRetention     = "cache-retention"     // policy
+	RootImageRetention     = "image-retention"     // policy
+	RootProjectProtection  = "project-protection"  // policy: projects.<name>.protection: strict
 )
 
 // Root is one reason a resource is a GC root.
@@ -66,6 +68,16 @@ func seedRoots(ix *index, p Policy) []Root {
 			if tag, pat := protectedTag(r.image.RepoTags, p.ProtectedTags); tag != "" {
 				pol = append(pol, Root{id, RootProtectedTag, false, true, fmt.Sprintf("tag %s matches protected tag pattern %q", tag, pat)})
 			}
+			if p.ImageRetention > 0 {
+				ref, what := r.lastUsed, "last used by a container"
+				if ref.IsZero() {
+					ref, what = r.created, "created"
+				}
+				if !ref.IsZero() && ix.now.Sub(ref) <= p.ImageRetention {
+					pol = append(pol, Root{id, RootImageRetention, false, true, fmt.Sprintf(
+						"%s %s, within the %s image retention", what, duration.Ago(ix.now, ref), duration.Format(p.ImageRetention))})
+				}
+			}
 		case Volume:
 			if r.volume.State == volumes.Protected {
 				abs = append(abs, Root{id, RootVolumeProtection, true, true, "protected: " + strings.Join(r.volume.Reasons, "; ")})
@@ -86,22 +98,34 @@ func seedRoots(ix *index, p Policy) []Root {
 				}
 			}
 		case Project:
-			// The retention policy targets the project's resources
-			// themselves: each member becomes a protecting root.
+			// Project policies target the project's resources themselves:
+			// each member becomes a protecting root.
+			pp := p.Projects[r.name]
+			if pp.Protection == ProtectStrict {
+				pol = append(pol, memberRoots(ix, id, Root{Category: RootProjectProtection, Protects: true, Reason: fmt.Sprintf(
+					"project %s has protection: strict (projects.%s.protection)", r.name, r.name)})...)
+			}
 			if p.ProjectRetention {
-				if root, ok := projectRoot(ix, r); ok {
-					for _, e := range ix.g.Out(id) {
-						if e.Kind == graph.Member {
-							member := root
-							member.Node = e.To
-							pol = append(pol, member)
-						}
-					}
+				if root, ok := projectRoot(ix, r, pp.Retention); ok {
+					pol = append(pol, memberRoots(ix, id, root)...)
 				}
 			}
 		}
 	}
 	return append(abs, pol...)
+}
+
+// memberRoots applies a root to every member of a project.
+func memberRoots(ix *index, project string, root Root) []Root {
+	var out []Root
+	for _, e := range ix.g.Out(project) {
+		if e.Kind == graph.Member {
+			member := root
+			member.Node = e.To
+			out = append(out, member)
+		}
+	}
+	return out
 }
 
 // protectedTag returns the first tag matching a protected pattern.
@@ -118,10 +142,12 @@ func protectedTag(tags, patterns []string) (string, string) {
 
 // projectRoot makes a project a root while its retention period has not
 // elapsed since its last activity. The retention comes from the
-// com.orca.retention label of the project's resources (the longest wins).
-// An unreadable retention value keeps the project: it fails safe.
-func projectRoot(ix *index, p *resource) (Root, bool) {
-	var retention time.Duration
+// com.orca.retention label of the project's resources and from
+// projects.<name>.retention (configured, 0 if unset); when they disagree
+// the longest wins. An unreadable label value keeps the project: it fails
+// safe.
+func projectRoot(ix *index, p *resource, configured time.Duration) (Root, bool) {
+	var labelled time.Duration
 	var raw, bad string
 	for _, e := range ix.g.Out(p.id) {
 		m := ix.res[e.To]
@@ -137,25 +163,37 @@ func projectRoot(ix *index, p *resource) (Root, bool) {
 			bad = v
 			continue
 		}
-		if d > retention {
-			retention, raw = d, v
+		if d > labelled {
+			labelled, raw = d, v
 		}
 	}
-	switch {
-	case bad != "":
+	if bad != "" {
 		return Root{p.id, RootProjectRetention, false, true, fmt.Sprintf(
 			"project %s has %s=%q, which is not a duration: kept to be safe", p.name, labels.Retention, bad)}, true
-	case raw == "":
-		return Root{}, false
 	}
+
+	retention, source := labelled, labels.Retention+"="+raw
+	configKey := "projects." + p.name + ".retention"
+	switch {
+	case configured == 0 && raw == "":
+		return Root{}, false
+	case raw == "":
+		retention, source = configured, configKey+": "+duration.Format(configured)
+	case configured > labelled:
+		retention = configured
+		source = fmt.Sprintf("%s: %s (longer than its %s, which is ignored)", configKey, duration.Format(configured), source)
+	case configured > 0 && configured < labelled:
+		source = fmt.Sprintf("%s (longer than %s: %s, which is ignored)", source, configKey, duration.Format(configured))
+	}
+
 	last := ix.projects[p.name]
 	if last.IsZero() {
 		return Root{p.id, RootProjectRetention, false, true, fmt.Sprintf(
-			"project %s has %s=%s and no recorded activity: kept to be safe", p.name, labels.Retention, raw)}, true
+			"project %s has %s and no recorded activity: kept to be safe", p.name, source)}, true
 	}
 	if ix.now.Sub(last) > retention {
 		return Root{}, false
 	}
 	return Root{p.id, RootProjectRetention, false, true, fmt.Sprintf(
-		"project %s has %s=%s, last activity %s", p.name, labels.Retention, raw, duration.Ago(ix.now, last))}, true
+		"project %s has %s, last activity %s", p.name, source, duration.Ago(ix.now, last))}, true
 }

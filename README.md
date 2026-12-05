@@ -115,9 +115,15 @@ volumes:
 gc:                                      # the planner; every key in configs/example.yaml
   stopped_container_retention: 7d
   protected_tags: ["*:latest"]
+  volumes: { enabled: false }            # deletion policy: volumes need an explicit opt-in
+projects:                                # optional per-project rules
+  medical-rag: { protection: strict }
 hosts:                                   # optional: --host <name>, see docs/remote.md
   prod: { url: ssh://admin@prod.example.com }
 ```
+
+`--set key=value` overrides any key for one run, e.g.
+`orca plan --set gc.volumes.enabled=true`.
 
 Tables go to stdout and summaries/diagnostics to stderr, so output pipes
 cleanly. Exit status: `0` success, `1` error (including daemon unavailable),

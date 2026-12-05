@@ -66,9 +66,22 @@ type PolicyRef struct {
 	ProtectedTags             []string `json:"protected_tags"`
 	ProjectRetention          bool     `json:"project_retention"`
 	BuildCacheRetention       string   `json:"build_cache_retention"`
+	ImageRetention            string   `json:"image_retention"`
 	ReviewRecent              string   `json:"review_recent"`
 	ReviewLarge               int64    `json:"review_large"`
 	Weights                   Weights  `json:"weights"`
+	MinScore                  *float64 `json:"min_score,omitempty"`
+	// Types are the per-type deletion rules, by type.
+	Types map[Type]TypeRule `json:"types,omitempty"`
+	// Projects are the per-project policies, by project name.
+	Projects map[string]ProjectRef `json:"projects,omitempty"`
+}
+
+// ProjectRef is a project policy as recorded in a plan.
+type ProjectRef struct {
+	Protection string            `json:"protection,omitempty"`
+	Retention  string            `json:"retention,omitempty"`
+	Types      map[Type]TypeRule `json:"types,omitempty"`
 }
 
 // Totals are the projected reclaims. Layers shared only between candidate
@@ -120,10 +133,12 @@ type Candidate struct {
 	Efficiency float64 `json:"efficiency,omitempty"`
 	// RemoveFirst lists candidates that depend on this one and must be
 	// removed before it (e.g. the stopped container using an image).
-	RemoveFirst []string   `json:"remove_first,omitempty"`
-	Project     string     `json:"project,omitempty"`
-	Created     *time.Time `json:"created,omitempty"`
-	LastUsed    *time.Time `json:"last_used,omitempty"`
+	RemoveFirst []string `json:"remove_first,omitempty"`
+	// Deletion is the deletion policy of SAFE and REVIEW candidates.
+	Deletion *Deletion  `json:"deletion,omitempty"`
+	Project  string     `json:"project,omitempty"`
+	Created  *time.Time `json:"created,omitempty"`
+	LastUsed *time.Time `json:"last_used,omitempty"`
 }
 
 // ScoreBreakdown shows each term of the score.

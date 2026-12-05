@@ -56,7 +56,15 @@ type Options struct {
 	Host       string // empty for $DOCKER_HOST or the local socket
 	Timeout    time.Duration
 	ConfigPath string // empty for the default location
+	// Overrides are --set key=value configuration settings, in order.
+	Overrides []string
 }
+
+// stringList is a repeatable string flag.
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, ",") }
+func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
 // Connector loads the configuration, connects to the engine and returns
 // ready-to-use services.
@@ -140,6 +148,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, connect C
 	host := fs.String("host", "", "Docker daemon URL (unix://, tcp://, ssh://) or a `name` from the config's hosts (default $DOCKER_HOST or unix:///var/run/docker.sock)")
 	timeout := fs.Duration("timeout", 5*time.Second, "daemon connection `timeout`")
 	configPath := fs.String("config", "", "configuration `file` (default $XDG_CONFIG_HOME/orca/config.yaml)")
+	var overrides stringList
+	fs.Var(&overrides, "set", "override a configuration `key=value`, e.g. gc.images.min_score=60 (repeatable)")
 	asJSON := fs.Bool("json", false, "write JSON to stdout")
 	action := cmd.flags(fs)
 
@@ -170,7 +180,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, connect C
 
 	e := &env{stdout: stdout, stderr: stderr, json: *asJSON, args: positional}
 	if !cmd.offline {
-		svc, err := connect(ctx, Options{Host: *host, Timeout: *timeout, ConfigPath: *configPath})
+		svc, err := connect(ctx, Options{Host: *host, Timeout: *timeout, ConfigPath: *configPath, Overrides: overrides})
 		if err != nil {
 			return fail(ctx, stderr, err)
 		}
@@ -218,6 +228,6 @@ func usage(w io.Writer) {
 	}
 	fmt.Fprintf(w, "  %-11s %s\n", "version", "Print the Orca version")
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Common flags: --host <address>, --timeout <duration>, --config <file>, --json")
+	fmt.Fprintln(w, "Common flags: --host <address>, --timeout <duration>, --config <file>, --set <key=value>, --json")
 	fmt.Fprintln(w, "Run 'orca <command> -h' for command flags.")
 }

@@ -52,6 +52,38 @@ gc:
     activity: 0.2
     ambiguity: 0.3
 
+  # Deletion policy: which SAFE and REVIEW candidates orca gc may delete. It
+  # never changes a class; orca plan lists what it would skip, and
+  # orca explain shows which key decided. Most specific wins:
+  #   projects.<name>.<type>  →  gc.<type>  →  gc.min_score
+  # Explicit protection (labels, volume rules, strict projects) beats all.
+  # min_score: 50                  # global minimum score (default: none)
+  images:
+    enabled: true
+    retention: 0                   # keep images created or last used within this window (a policy root)
+    # min_score: 60
+  containers:
+    enabled: true
+  volumes:
+    enabled: false                 # volumes may hold data found nowhere else: opt in explicitly
+  build_cache:
+    enabled: true
+
+# Per-project policies, by project (com.orca.project label, or the Docker
+# Compose project name). None by default.
+# projects:
+#   medical-rag:
+#     protection: strict           # protect every container, image and volume (and what they use)
+#   test-project:
+#     retention: 90d               # keep the project until 90d after its last activity
+#                                  # (like com.orca.retention; the longest of both wins)
+#     volumes: {enabled: true}     # overrides gc.volumes for this project
+#     images: {min_score: 20}
+#
+# Any key can also be set for one run with --set, e.g.
+#   orca plan --set gc.volumes.enabled=true --set projects.web.protection=strict
+# (project names containing a dot can only be set in this file).
+
 # Named Docker daemons, used with --host <name> (none by default). See
 # docs/remote.md.
 # hosts:

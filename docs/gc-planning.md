@@ -45,7 +45,9 @@ A root keeps a resource, and everything it depends on, out of the candidates.
 | build cache shared | absolute | no | shares storage with images: removing it frees nothing |
 | stopped-container retention | policy | yes | stopped container last used within `gc.stopped_container_retention` (7d) |
 | protected tag | policy | yes | image tag matches `gc.protected_tags` (`*:latest`; `*` matches any characters, including `/`) |
-| project retention | policy | yes | every resource of a project whose `com.orca.retention` has not elapsed since its last activity (an unreadable value keeps the project) |
+| project retention | policy | yes | every resource of a project whose `com.orca.retention` label or `projects.<name>.retention` has not elapsed since its last activity (the longer of the two wins; an unreadable label keeps the project) |
+| project protection | policy | yes | every container, image and volume of a project with `projects.<name>.protection: strict`; what they use is kept through the mark phase |
+| image retention | policy | yes | image created, or last used by a container, within `gc.images.retention` (off by default) |
 | build cache retention | policy | yes | record used within `gc.build_cache_retention` (7d) |
 
 Absolute roots can't be overridden by configuration. Each policy root is
@@ -150,7 +152,67 @@ pullable images 2, containers 3, anonymous volumes 4, locally built images 5,
 named volumes 8, doubled for REVIEW. **Efficiency** = reclaimable / risk
 (bytes per risk unit), used to order work.
 
-## 7. The plan file
+## 7. Deletion policy
+
+Classes answer *can it go?*. The deletion policy answers *should `orca gc`
+delete it?*. It never changes a class or the totals. It only decides which
+SAFE and REVIEW candidates `orca gc` would skip. `orca plan` lists them under
+**SKIPPED**; `orca explain` shows each value and the key that decided it.
+
+| Setting | Key | Default |
+|---|---|---|
+| deletion enabled, per type | `gc.images.enabled`, `gc.containers.enabled`, `gc.volumes.enabled`, `gc.build_cache.enabled` | `true`, except volumes: `false` |
+| minimum score, per type | `gc.<type>.min_score` | none |
+| minimum score, global | `gc.min_score` | none |
+| project override | `projects.<name>.images`/`containers`/`volumes`: `{enabled, min_score}` | none |
+
+Build cache has no project, so it has no project override.
+
+**Precedence.** The most specific setting wins:
+
+```text
+explicit protection   labels, volume protection rules, strict projects:
+        │             PROTECTED before any of this is consulted
+        ▼
+projects.<name>.<type>
+        ▼
+gc.<type>
+        ▼
+gc.min_score          (minimum score only)
+        ▼
+none                  (no minimum score)
+```
+
+A project can loosen a type rule (enable volume deletion for a test project)
+or tighten it (a higher minimum score). It can never undo explicit
+protection.
+
+**Conflicts in the configuration are errors, not silently resolved:**
+
+| Conflict | Error |
+|---|---|
+| `projects.X.protection: strict` with `projects.X.<type>.enabled: true` | the strict project can't delete anything |
+| `projects.X.volumes.enabled: true` with X in `volumes.protected_projects` | every volume of X is protected |
+| `projects.X.retention` with `gc.project_retention: false` | project retention is turned off |
+
+A conflict between a label and the configuration is resolved instead,
+because both come from different people: `com.orca.retention` and
+`projects.X.retention` → the longer retention wins, and the reason names
+the ignored one.
+
+**Command-line overrides.** `--set key=value` (repeatable) sets any key for
+one run, over the file and with the same validation:
+
+```sh
+orca plan --set gc.volumes.enabled=true --set projects.web.images.min_score=40
+orca explain web_data --set projects.web.volumes.enabled=true
+```
+
+Values are YAML (`--set gc.protected_tags='["*:prod"]'`); an empty value
+keeps the default. Project names containing a dot can only be set in the
+file.
+
+## 8. The plan file
 
 `orca plan --json` writes the plan, format `orca.plan/v1`:
 
@@ -160,10 +222,10 @@ named volumes 8, doubled for REVIEW. **Efficiency** = reclaimable / risk
 | `generated_at`, `inventory.collected_at` | snapshot time |
 | `inventory.snapshot` | hash of every resource's identity and state: same hash, same Docker state |
 | `daemon` | address, version, data root, storage driver |
-| `policy` | effective settings and `version` (hash): same hash, same policy |
+| `policy` | effective settings, including `types` and `projects` (deletion policy), and `version` (hash): same hash, same policy |
 | `totals` | `safe`, `safe_and_review`, their `_exact` flags, shared-layer parts |
 | `kept` | counts of in-use resources by type |
-| `candidates[]` | `id`, `type`, `name`, `resource_id`, `class`, `summary`, `reasons`, `total_size`, `reclaimable_size`, `reclaim_exact`, `score`, `score_breakdown`, `risk`, `efficiency`, `remove_first`, `project`, `created`, `last_used` |
+| `candidates[]` | `id`, `type`, `name`, `resource_id`, `class`, `summary`, `reasons`, `total_size`, `reclaimable_size`, `reclaim_exact`, `score`, `score_breakdown`, `risk`, `efficiency`, `remove_first`, `deletion` (`enabled`, `enabled_by`, `min_score`, `min_score_by`, `skip`), `project`, `created`, `last_used` |
 | `layer_sizes` | `layerdb`, `inferred` or `unavailable` |
 | `warnings` | data that could not be collected |
 
@@ -171,7 +233,7 @@ named volumes 8, doubled for REVIEW. **Efficiency** = reclaimable / risk
 changed (`~`, class or reclaimable size) candidates, the totals before and
 after, and whether the Docker state and the policy are the same.
 
-## 8. Guarantees
+## 9. Guarantees
 
 - **Read-only.** Three tests enforce it for every command, `orca plan`
   included:

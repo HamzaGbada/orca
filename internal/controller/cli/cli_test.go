@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -88,9 +89,11 @@ func TestRunPassesConnectionFlags(t *testing.T) {
 		return nil, engine.ErrUnavailable
 	}
 
-	run(connect, "info", "--host", "tcp://10.0.0.5:2375", "--timeout", "2s", "--config", "/etc/orca.yaml")
-	want := Options{Host: "tcp://10.0.0.5:2375", Timeout: 2 * time.Second, ConfigPath: "/etc/orca.yaml"}
-	if got != want {
+	run(connect, "info", "--host", "tcp://10.0.0.5:2375", "--timeout", "2s", "--config", "/etc/orca.yaml",
+		"--set", "gc.min_score=50", "--set", "gc.volumes.enabled=true")
+	want := Options{Host: "tcp://10.0.0.5:2375", Timeout: 2 * time.Second, ConfigPath: "/etc/orca.yaml",
+		Overrides: []string{"gc.min_score=50", "gc.volumes.enabled=true"}}
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("options = %+v, want %+v", got, want)
 	}
 }

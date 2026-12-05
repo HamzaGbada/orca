@@ -1,8 +1,8 @@
 // Package config loads Orca's YAML configuration file.
 //
 // Lookup order: the --config path, else $XDG_CONFIG_HOME/orca/config.yaml
-// ($HOME/.config when XDG_CONFIG_HOME is unset), else built-in defaults.
-// Keys that are omitted keep their default; a list that is present replaces
+// ($HOME/.config when XDG_CONFIG_HOME is unset), else built-in defaults;
+// --set key=value overrides are applied last. Keys that are omitted keep their default; a list that is present replaces
 // the default list, so `protected_paths: []` removes the defaults. Unknown
 // keys are rejected so a typo cannot silently disable a protection rule.
 package config
@@ -16,6 +16,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -100,12 +102,50 @@ type file struct {
 			Activity  *float64 `yaml:"activity"`
 			Ambiguity *float64 `yaml:"ambiguity"`
 		} `yaml:"weights"`
+		MinScore *float64 `yaml:"min_score"`
+		Images   *struct {
+			typeRule  `yaml:",inline"`
+			Retention *dur `yaml:"retention"`
+		} `yaml:"images"`
+		Containers *typeRule `yaml:"containers"`
+		Volumes    *typeRule `yaml:"volumes"`
+		BuildCache *typeRule `yaml:"build_cache"`
 	} `yaml:"gc"`
+	Projects map[string]*struct {
+		// "strict" or "none".
+		Protection *string   `yaml:"protection"`
+		Retention  *dur      `yaml:"retention"`
+		Images     *typeRule `yaml:"images"`
+		Containers *typeRule `yaml:"containers"`
+		Volumes    *typeRule `yaml:"volumes"`
+	} `yaml:"projects"`
+}
+
+// typeRule is the deletion rule of one resource type (gc.<type>,
+// projects.<name>.<type>).
+type typeRule struct {
+	Enabled  *bool    `yaml:"enabled"`
+	MinScore *float64 `yaml:"min_score"`
+}
+
+// apply sets the rule's present keys over dst.
+func (r *typeRule) apply(dst *gc.TypeRule) {
+	if r == nil {
+		return
+	}
+	if r.Enabled != nil {
+		dst.Enabled = r.Enabled
+	}
+	if r.MinScore != nil {
+		dst.MinScore = r.MinScore
+	}
 }
 
 // Load reads the configuration. An explicit path must exist; without one,
-// the default location is used when it exists.
-func Load(explicitPath string) (Config, error) {
+// the default location is used when it exists. Overrides (from --set) are
+// "dotted.key=value" settings applied over the file, with the same
+// validation.
+func Load(explicitPath string, overrides ...string) (Config, error) {
 	path := explicitPath
 	if path == "" {
 		path = DefaultPath()
@@ -114,7 +154,7 @@ func Load(explicitPath string) (Config, error) {
 	data, err := os.ReadFile(path)
 	switch {
 	case explicitPath == "" && errors.Is(err, fs.ErrNotExist):
-		return Default(), nil
+		data, path = nil, ""
 	case err != nil:
 		return Config{}, fmt.Errorf("read config: %w", err)
 	}
@@ -123,8 +163,83 @@ func Load(explicitPath string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)
 	}
+	if len(overrides) > 0 {
+		merged, err := override(data, overrides)
+		if err != nil {
+			return Config{}, err
+		}
+		// Line numbers refer to the merged document, not to the file:
+		// the file alone was valid, so an override caused the error.
+		if cfg, err = Parse(merged); err != nil {
+			return Config{}, fmt.Errorf("--set: %s", lineRef.ReplaceAllString(err.Error(), ""))
+		}
+	}
 	cfg.Source = path
 	return cfg, nil
+}
+
+var lineRef = regexp.MustCompile(`line \d+: `)
+
+// override sets dotted keys in a YAML document: "gc.images.min_score=60"
+// sets min_score in images in gc, creating missing sections. Values are
+// YAML ("[a, b]" is a list). Keys cannot address names that contain a dot.
+func override(data []byte, sets []string) ([]byte, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, readable(err)
+	}
+	if doc.Kind == 0 { // empty file
+		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return nil, errors.New("config: the top level must be a mapping")
+	}
+	for _, s := range sets {
+		key, raw, ok := strings.Cut(s, "=")
+		path := strings.Split(key, ".")
+		if !ok || slices.Contains(path, "") {
+			return nil, fmt.Errorf("--set %q: want key=value, e.g. gc.images.min_score=60", s)
+		}
+		var val yaml.Node
+		if err := yaml.Unmarshal([]byte(raw), &val); err != nil {
+			return nil, fmt.Errorf("--set %s: invalid value %q", key, raw)
+		}
+		v := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null"} // "key=": keep the default
+		if val.Kind == yaml.DocumentNode {
+			v = val.Content[0]
+		}
+		if err := setPath(root, path, v); err != nil {
+			return nil, fmt.Errorf("--set %s: %w", key, err)
+		}
+	}
+	return yaml.Marshal(&doc)
+}
+
+// setPath sets path in mapping m to v, creating missing mappings.
+func setPath(m *yaml.Node, path []string, v *yaml.Node) error {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value != path[0] {
+			continue
+		}
+		if len(path) == 1 {
+			m.Content[i+1] = v
+			return nil
+		}
+		next := m.Content[i+1]
+		if next.Kind == yaml.ScalarNode && next.Tag == "!!null" { // "section:" with nothing under it
+			*next = yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		}
+		if next.Kind != yaml.MappingNode {
+			return fmt.Errorf("%s is a value, not a section", path[0])
+		}
+		return setPath(next, path[1:], v)
+	}
+	for i := len(path) - 1; i > 0; i-- {
+		v = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!str", Value: path[i]}, v}}
+	}
+	m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: path[0]}, v)
+	return nil
 }
 
 // DefaultPath is $XDG_CONFIG_HOME/orca/config.yaml, or
@@ -186,9 +301,53 @@ func Parse(data []byte) (Config, error) {
 			setIf(&cfg.GC.Weights.Activity, w.Activity)
 			setIf(&cfg.GC.Weights.Ambiguity, w.Ambiguity)
 		}
+		if g.MinScore != nil {
+			cfg.GC.MinScore = g.MinScore
+		}
+		var images *typeRule
+		if i := g.Images; i != nil {
+			images = &i.typeRule
+			setIf(&cfg.GC.ImageRetention, (*time.Duration)(i.Retention))
+		}
+		for t, r := range map[gc.Type]*typeRule{gc.Image: images, gc.Container: g.Containers, gc.Volume: g.Volumes, gc.BuildCache: g.BuildCache} {
+			rule := cfg.GC.Types[t]
+			r.apply(&rule)
+			cfg.GC.Types[t] = rule
+		}
+	}
+	if len(f.Projects) > 0 {
+		cfg.GC.Projects = make(map[string]gc.ProjectPolicy, len(f.Projects))
+		for name, p := range f.Projects {
+			var pp gc.ProjectPolicy
+			if p != nil {
+				if p.Protection != nil && *p.Protection != "none" {
+					pp.Protection = *p.Protection
+				}
+				setIf(&pp.Retention, (*time.Duration)(p.Retention))
+				for t, r := range map[gc.Type]*typeRule{gc.Image: p.Images, gc.Container: p.Containers, gc.Volume: p.Volumes} {
+					if r == nil {
+						continue
+					}
+					if pp.Types == nil {
+						pp.Types = map[gc.Type]gc.TypeRule{}
+					}
+					var rule gc.TypeRule
+					r.apply(&rule)
+					pp.Types[t] = rule
+				}
+			}
+			cfg.GC.Projects[name] = pp
+		}
 	}
 	if err := cfg.GC.Validate(); err != nil {
 		return Config{}, err
+	}
+	// A conflict across sections: protection always wins, but a file that
+	// asks for both is a mistake, so it is reported rather than resolved.
+	for _, name := range cfg.Volumes.ProtectedProjects {
+		if r := cfg.GC.Projects[name].Types[gc.Volume]; r.Enabled != nil && *r.Enabled {
+			return Config{}, fmt.Errorf("projects.%s.volumes.enabled: true contradicts volumes.protected_projects, which protects every volume of %s", name, name)
+		}
 	}
 	if len(f.Hosts) > 0 {
 		cfg.Hosts = make(map[string]Host, len(f.Hosts))

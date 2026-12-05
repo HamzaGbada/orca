@@ -81,3 +81,60 @@ func TestExplainNeedsAResource(t *testing.T) {
 		t.Errorf("plan with an argument: exit %d, want usage error", code)
 	}
 }
+
+func TestPlanShowsDeletionPolicy(t *testing.T) {
+	sixty := 60.0
+	p := gc.Plan{Candidates: []gc.Candidate{
+		{ID: "volume:a", Type: gc.Volume, Name: "a", Class: gc.Safe, ReclaimableSize: 1000, ReclaimExact: true,
+			Deletion: &gc.Deletion{EnabledBy: "gc.volumes.enabled", Skip: "disabled by gc.volumes.enabled"}},
+		{ID: "volume:b", Type: gc.Volume, Name: "b", Class: gc.Review, ReclaimableSize: 2000, ReclaimExact: true,
+			Deletion: &gc.Deletion{EnabledBy: "gc.volumes.enabled", Skip: "disabled by gc.volumes.enabled"}},
+		{ID: "image:i", Type: gc.Image, Name: "i:1", Class: gc.Safe, ReclaimableSize: 5000, ReclaimExact: true, Score: 40,
+			Deletion: &gc.Deletion{Enabled: true, EnabledBy: "gc.images.enabled", MinScore: &sixty, MinScoreBy: "projects.web.images.min_score",
+				Skip: "score below 60 (projects.web.images.min_score)"}},
+		{ID: "image:ok", Type: gc.Image, Name: "ok:1", Class: gc.Safe, ReclaimableSize: 7000, ReclaimExact: true,
+			Deletion: &gc.Deletion{Enabled: true, EnabledBy: "gc.images.enabled"}},
+	}}
+	var b strings.Builder
+	writePlan(&b, p)
+	writePlanDetails(&b, p)
+	out := b.String()
+	for _, want := range []string{
+		"SKIPPED by the deletion policy",
+		"1 image                        5kB        — score below 60 (projects.web.images.min_score)",
+		"2 volumes                      3kB        — disabled by gc.volumes.enabled", // SAFE and REVIEW together
+		"; skipped: disabled by gc.volumes.enabled",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("plan output missing %q:\n%s", want, out)
+		}
+	}
+	if n := strings.Count(out, "; skipped:"); n != 3 {
+		t.Errorf("%d detail rows marked skipped, want 3 (the allowed image is not):\n%s", n, out)
+	}
+
+	// Nothing skipped: no section.
+	b.Reset()
+	writePlan(&b, gc.Plan{Candidates: p.Candidates[3:]})
+	if strings.Contains(b.String(), "SKIPPED") {
+		t.Errorf("no skipped candidates, but the section is shown:\n%s", b.String())
+	}
+}
+
+func TestExplainShowsDeletionPolicy(t *testing.T) {
+	sixty := 60.0
+	c := gc.Candidate{Type: gc.Image, Name: "i:1", Class: gc.Safe, Score: 40, Reasons: []string{"no container uses it"},
+		Deletion: &gc.Deletion{Enabled: true, EnabledBy: "gc.images.enabled", MinScore: &sixty, MinScoreBy: "projects.web.images.min_score",
+			Skip: "score below 60 (projects.web.images.min_score)"}}
+	var b strings.Builder
+	writeExplanation(&b, gc.Explanation{Type: gc.Image, Name: "i:1", ResourceID: "i:1", Size: -1, Status: gc.StatusCandidate, Candidate: &c}, false)
+	for _, want := range []string{
+		"deletion enabled: yes (gc.images.enabled)",
+		"minimum score: 60 (projects.web.images.min_score); this candidate scores 40.0",
+		"orca gc would skip it: score below 60",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("explain output missing %q:\n%s", want, b.String())
+		}
+	}
+}

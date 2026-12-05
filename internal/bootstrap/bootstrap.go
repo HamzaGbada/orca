@@ -23,7 +23,7 @@ import (
 // the services. The configuration is loaded first so an invalid file is
 // reported without touching the daemon.
 func Connect(ctx context.Context, opts cli.Options) (*cli.Services, error) {
-	cfg, err := config.Load(opts.ConfigPath)
+	cfg, err := config.Load(opts.ConfigPath, opts.Overrides...)
 	if err != nil {
 		return nil, err
 	}
