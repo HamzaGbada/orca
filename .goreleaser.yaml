@@ -78,7 +78,7 @@ release:
     ## Install
 
     ```sh
-    curl -fsSL https://raw.githubusercontent.com/HamzaGbada/orca/main/install.sh | sh
+    curl -fsSL https://raw.githubusercontent.com/HamzaGbada/orca/master/install.sh | sh
     ```
 
-    Verification, manual install and uninstall: [docs/install.md](https://github.com/HamzaGbada/orca/blob/main/docs/install.md).
+    Verification, manual install and uninstall: [docs/install.md](https://github.com/HamzaGbada/orca/blob/master/docs/install.md).

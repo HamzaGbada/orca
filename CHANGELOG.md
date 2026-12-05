@@ -7,6 +7,8 @@ change CLI output and JSON fields.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-05
+
 GC planning (Sprint 2). Still read-only: no command can delete or modify
 anything.
 
@@ -110,6 +112,7 @@ delete, modify or write anything in Docker-managed storage.
 - Prebuilt binaries for Linux and macOS (amd64, arm64), a verified
   `install.sh`, SHA-256 checksums and Sigstore signatures.
 
+[0.3.0]: https://github.com/HamzaGbada/orca/releases/tag/v0.3.0
 [0.2.1]: https://github.com/HamzaGbada/orca/releases/tag/v0.2.1
 [0.2.0]: https://github.com/HamzaGbada/orca/releases/tag/v0.2.0
 [0.1.0]: https://github.com/HamzaGbada/orca/releases/tag/v0.1.0
