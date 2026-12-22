@@ -9,13 +9,16 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/docker/go-units"
+
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 )
 
 func planCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 	details := fs.Bool("details", false, "list every candidate with its score and main reason")
+	goal := goalFlags(fs)
 	return func(ctx context.Context, e *env) error {
-		return runPlan(ctx, e, *details)
+		return runPlan(ctx, e, *details, goal)
 	}
 }
 
@@ -24,19 +27,47 @@ func planCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 func gcCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 	dryRun := fs.Bool("dry-run", false, "show the GC plan without changing anything (same as orca plan)")
 	details := fs.Bool("details", false, "list every candidate with its score and main reason")
+	goal := goalFlags(fs)
 	return func(ctx context.Context, e *env) error {
 		if !*dryRun {
 			return usageError{"this version of orca cannot delete anything: use orca gc --dry-run (or orca plan)"}
 		}
-		return runPlan(ctx, e, *details)
+		return runPlan(ctx, e, *details, goal)
 	}
 }
 
-func runPlan(ctx context.Context, e *env, details bool) error {
+// goalFlags registers the deletion-set flags; the returned function reads
+// them after parsing.
+func goalFlags(fs *flag.FlagSet) func() (gc.Goal, error) {
+	all := fs.Bool("all", false, "select every candidate the policy allows, instead of reaching disk.target")
+	free := fs.String("free", "", "select candidates until at least this `size` is freed (e.g. 20GB), instead of reaching disk.target")
+	review := fs.Bool("include-review", false, "also select REVIEW candidates, after SAFE ones")
+	return func() (gc.Goal, error) {
+		g := gc.Goal{All: *all, IncludeReview: *review}
+		if *free != "" {
+			if *all {
+				return g, usageError{"--all and --free are mutually exclusive"}
+			}
+			n, err := units.FromHumanSize(*free)
+			if err != nil || n <= 0 {
+				return g, usageError{fmt.Sprintf("--free: invalid size %q (e.g. 500MB, 20GB)", *free)}
+			}
+			g.Free = n
+		}
+		return g, nil
+	}
+}
+
+func runPlan(ctx context.Context, e *env, details bool, goalOf func() (gc.Goal, error)) error {
+	goal, err := goalOf()
+	if err != nil {
+		return err
+	}
 	a, err := e.svc.GC.Analyze(ctx)
 	if err != nil {
 		return err
 	}
+	a.Select(goal)
 	p := a.Plan
 	printWarnings(e, p.Warnings)
 	if e.json {
@@ -210,10 +241,82 @@ func writePlan(w io.Writer, p gc.Plan) {
 	if !p.Totals.SafeExact || !p.Totals.SafeAndReviewExact {
 		fmt.Fprintf(w, "(\"at least\": some sizes need root to measure; run with sudo for exact figures)\n")
 	}
+	if s := p.Selection; s != nil {
+		writeSelection(w, p, s)
+	}
 	fmt.Fprintf(w, "\nNothing was changed. Details: orca plan --details · one resource: orca explain <name>\n")
 }
 
+// writeSelection renders the deletion set: the goal, what it selects by
+// type, and what it would free.
+func writeSelection(w io.Writer, p gc.Plan, s *gc.Selection) {
+	var goal string
+	switch s.Goal {
+	case gc.GoalAll:
+		goal = "every candidate the policy allows (--all)"
+	case gc.GoalFree:
+		goal = "free at least " + size(s.Required) + " (--free)"
+	default:
+		goal = fmt.Sprintf("bring the disk down to the %g%% target", s.DiskTarget)
+		if s.DiskUsed != nil && s.Required > 0 {
+			goal = fmt.Sprintf("bring the disk from %.1f%% to the %g%% target: free %s", *s.DiskUsed, s.DiskTarget, size(s.Required))
+		}
+	}
+	if s.IncludeReview {
+		goal += ", REVIEW candidates included"
+	}
+	if len(s.Candidates) == 0 {
+		fmt.Fprintf(w, "\nDELETION SET: nothing (goal: %s)\n", goal)
+		if s.Note != "" {
+			fmt.Fprintf(w, "  %s\n", s.Note)
+		}
+		return
+	}
+
+	fmt.Fprintf(w, "\nDELETION SET (what orca gc would delete, highest score first):\n  goal: %s\n", goal)
+	byID := map[string]gc.Candidate{}
+	for _, c := range p.Candidates {
+		byID[c.ID] = c
+	}
+	count, bytes := map[gc.Type]int{}, map[gc.Type]int64{}
+	var exclusive int64
+	for _, id := range s.Candidates {
+		c := byID[id]
+		count[c.Type]++
+		bytes[c.Type] += c.ReclaimableSize
+		exclusive += c.ReclaimableSize
+	}
+	for _, t := range typeOrder {
+		if count[t] > 0 {
+			fmt.Fprintf(w, "  %-30s %s\n", typeCount(t, count[t]), size(bytes[t]))
+		}
+	}
+	if shared := s.Recovered - exclusive; shared > 0 {
+		fmt.Fprintf(w, "  %-30s %s\n", "+ layers shared between them", size(shared))
+	}
+	line := "  frees " + atLeast(s.Recovered, s.RecoveredExact)
+	if s.DiskAfter != nil {
+		line += fmt.Sprintf(" → disk about %.1f%% used", *s.DiskAfter)
+	}
+	fmt.Fprintln(w, line)
+	if !s.Reached {
+		fmt.Fprintf(w, "  goal NOT reached: %s\n", s.Note)
+	}
+	if n := s.HeldCount(gc.HeldBlocked); n > 0 {
+		fmt.Fprintf(w, "  %d allowed candidate(s) blocked: something that must be removed first is not allowed (orca explain <name> says what)\n", n)
+	}
+	if n := s.HeldCount(gc.HeldCapped); n > 0 {
+		fmt.Fprintf(w, "  %d allowed candidate(s) left out to stay within gc.max_deletion (%s)\n", n, size(s.MaxDeletion))
+	}
+}
+
 func writePlanDetails(w io.Writer, p gc.Plan) {
+	order := map[string]int{}
+	if p.Selection != nil {
+		for i, id := range p.Selection.Candidates {
+			order[id] = i + 1
+		}
+	}
 	fmt.Fprintf(w, "\n%-9s %-10s %-44s %-12s %6s  %s\n", "CLASS", "TYPE", "NAME", "RECLAIM", "SCORE", "WHY")
 	for _, c := range p.Candidates {
 		score := "-"
@@ -229,6 +332,9 @@ func writePlanDetails(w io.Writer, p gc.Plan) {
 		why := c.Summary
 		if c.Deletion != nil && c.Deletion.Skip != "" {
 			why += "; skipped: " + c.Deletion.Skip
+		}
+		if n := order[c.ID]; n > 0 {
+			why += fmt.Sprintf("; deletion order #%d", n)
 		}
 		fmt.Fprintf(w, "%-9s %-10s %-44s %-12s %6s  %s\n", c.Class, c.Type, truncate(c.Name, 44), reclaim, score, why)
 	}
@@ -314,11 +420,17 @@ func writeDiff(w io.Writer, d gc.Diff) {
 
 func explainCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 	whyNot := fs.Bool("why-not", false, "only say why the resource is not a GC candidate")
+	goalOf := goalFlags(fs)
 	return func(ctx context.Context, e *env) error {
+		goal, err := goalOf()
+		if err != nil {
+			return err
+		}
 		a, err := e.svc.GC.Analyze(ctx)
 		if err != nil {
 			return err
 		}
+		a.Select(goal)
 		id, err := a.Resolve(e.args[0])
 		if err != nil {
 			return err
@@ -355,6 +467,9 @@ func writeExplanation(w io.Writer, x gc.Explanation, whyNot bool) {
 		}
 		bullets(w, c.Reasons)
 		writeDeletion(w, c)
+		if x.Selection != "" {
+			fmt.Fprintf(w, "Deletion set: %s\n", x.Selection)
+		}
 	case gc.StatusProtected:
 		fmt.Fprintf(w, "\nPROTECTED: never a candidate, because:\n")
 		bullets(w, c.Reasons)
@@ -391,8 +506,9 @@ func writeExplanation(w io.Writer, x gc.Explanation, whyNot bool) {
 
 	if c != nil && c.ScoreBreakdown != nil {
 		b := c.ScoreBreakdown
-		fmt.Fprintf(w, "\nScore %.1f (reclaim %.3f, age %.3f, project activity %.3f, ambiguity %.0f) · risk %d\n",
-			c.Score, b.Reclaim, b.Age, b.Activity, b.Ambiguity, c.Risk)
+		fmt.Fprintf(w, "\nScore %.1f = reclaim %.1f × safety %.1f / 100\n", c.Score, c.ReclaimScore, c.SafetyScore)
+		fmt.Fprintf(w, "  reclaim: size %.3f, age %.3f\n", b.Reclaim, b.Age)
+		fmt.Fprintf(w, "  safety:  risk %d, project activity %.3f, ambiguity %.0f\n", c.Risk, b.Activity, b.Ambiguity)
 	}
 	if c != nil && len(c.RemoveFirst) > 0 {
 		fmt.Fprintf(w, "Must be removed after: %s\n", strings.Join(c.RemoveFirst, ", "))

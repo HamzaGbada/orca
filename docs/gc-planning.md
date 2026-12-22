@@ -14,6 +14,9 @@ orca plan diff old.json new.json
 orca explain <resource>        # why is this a candidate, or protected, or kept?
 orca explain <resource> --why-not
 orca gc --dry-run              # same as orca plan
+orca plan --free 20GB          # deletion set: free 20GB instead of reaching disk.target
+orca plan --all                # deletion set: every candidate the policy allows
+orca plan --include-review     # deletion set: REVIEW candidates too, after SAFE ones
 ```
 
 Implementation: `internal/modules/gc` (pure analysis of an inventory
@@ -135,22 +138,37 @@ Run `sudo orca plan` for exact figures.
 
 ## 6. Scoring
 
-SAFE and REVIEW candidates are ranked by a score. **The score never changes
-a class.**
+SAFE and REVIEW candidates are ranked by a score, a **priority** made of two
+parts: what removing a resource is worth, and how safe it is. **The score
+never changes a class.**
 
 ```text
-score = 100 × ( reclaim   × log(1+reclaimable) / log(1+largest reclaimable in the plan)
-              + age       × min(days since last use / 90, 1)
-              − activity  × (1 − min(days since the project's last activity / 30, 1))
-              − ambiguity × (1 if ownership or size is uncertain, else 0) )
+reclaim score = 100 × ( reclaim × log(1+reclaimable) / log(1+largest reclaimable in the plan)
+                      + age     × min(days since last use / 90, 1) ) / (reclaim + age)
+safety score  = 100 / risk
+                × max(0, 1 − activity  × (1 − min(days since the project's last activity / 30, 1)))
+                × max(0, 1 − ambiguity × (1 if ownership or size is uncertain, else 0))
+score         = reclaim score × safety score / 100
 ```
 
-Weights (`gc.weights`): reclaim 0.5, age 0.3, activity 0.2, ambiguity 0.3.
+All three run from 0 to 100 and are rounded to 0.1; the score is computed
+from the rounded parts. Weights (`gc.weights`): reclaim 0.5, age 0.3,
+activity 0.2, ambiguity 0.3.
 
 **Risk** is the cost of being wrong: build cache and untagged images 1,
 pullable images 2, containers 3, anonymous volumes 4, locally built images 5,
-named volumes 8, doubled for REVIEW. **Efficiency** = reclaimable / risk
-(bytes per risk unit), used to order work.
+named volumes 8, doubled for REVIEW. So, at equal size and age, build cache
+ranks above a pullable image (safety 100 against 50), which ranks above a
+named volume (12.5). **Efficiency** = reclaimable / risk (bytes per risk
+unit).
+
+`orca explain` shows both parts:
+
+```text
+Score 37.5 = reclaim 75.0 × safety 50.0 / 100
+  reclaim: size 0.800, age 0.667
+  safety:  risk 2, project activity 0.000, ambiguity 0
+```
 
 ## 7. Deletion policy
 
@@ -212,7 +230,60 @@ Values are YAML (`--set gc.protected_tags='["*:prod"]'`); an empty value
 keeps the default. Project names containing a dot can only be set in the
 file.
 
-## 8. The plan file
+## 8. Deletion set
+
+The deletion set is what `orca gc` would delete: candidates chosen, highest
+ranked first, until a **goal** is met. `orca plan` shows it under
+**DELETION SET**, `--details` numbers the selected rows in deletion order, and
+`orca explain <resource>` says whether a candidate is selected and, if not,
+why. Choosing never changes a class.
+
+| Goal | Flag | Required |
+|---|---|---|
+| reach the disk target | (default) | used − `disk.target` × (used + available), with df's formula; nothing if already below the target, and nothing on a remote daemon, whose disk Orca can't measure |
+| free a fixed amount | `--free <size>` | the size |
+| everything allowed | `--all` | — |
+
+`disk.target` (default 65%, or 5 points below `disk.warning` if that is
+lower) must be below `disk.warning`.
+
+**Funnel.** A candidate is eligible when it is SAFE (or REVIEW, with
+`--include-review`) and the [deletion policy](#7-deletion-policy) doesn't
+skip it. Protected, kept and external resources never are.
+
+**Greedy selection** (the guide's v1 minimum-deletion algorithm): take
+eligible candidates in plan order (SAFE before REVIEW, then by score) and
+stop as soon as the goal is met.
+
+- **Dependencies.** A candidate is taken together with everything that must
+  be removed before it (`remove_first`, transitively), and those come first
+  in the set. If one of them is not eligible (for example a stopped
+  container whose type is disabled), the candidate is **blocked**.
+- **Shared layers.** What the set frees includes layers shared only between
+  selected images, which no single image frees.
+- **Cap.** `gc.max_deletion` (default 0, no cap) bounds what one set frees,
+  shared layers included. A candidate that would cross it is left out, and
+  smaller ones may still fit. Without root, some layer sizes are lower
+  bounds, so the cap applies to the lower bound.
+
+Projected recovery is a lower bound ("at least") whenever a size is, so a
+target reported as reached is reached.
+
+**Deletion order.** The set is listed in the order `orca gc` would delete
+it: a topological order of the deletion graph, in which each candidate
+comes after everything that must be removed before it (a stopped container
+before its image). Between candidates that don't depend on each other, the
+guide's order applies (build cache, containers, images, volumes), then the
+ranking. A dependency cycle has no safe order: the set is then empty and the
+plan warns (`BUG: dependency cycle …`); Docker's data can't produce one.
+
+Before a set is used, it is checked again, as a hand-edited plan file could
+break it: every ID must be a candidate of the plan, listed once, SAFE (or
+REVIEW, if the set includes REVIEW), allowed by the deletion policy, and
+after every candidate in its `remove_first`, all of which must be in the
+set.
+
+## 9. The plan file
 
 `orca plan --json` writes the plan, format `orca.plan/v1`:
 
@@ -222,10 +293,11 @@ file.
 | `generated_at`, `inventory.collected_at` | snapshot time |
 | `inventory.snapshot` | hash of every resource's identity and state: same hash, same Docker state |
 | `daemon` | address, version, data root, storage driver |
-| `policy` | effective settings, including `types` and `projects` (deletion policy), and `version` (hash): same hash, same policy |
+| `policy` | effective settings, including `types`, `projects` (deletion policy), `disk_target` and `max_deletion`, and `version` (hash): same hash, same policy |
 | `totals` | `safe`, `safe_and_review`, their `_exact` flags, shared-layer parts |
 | `kept` | counts of in-use resources by type |
-| `candidates[]` | `id`, `type`, `name`, `resource_id`, `class`, `summary`, `reasons`, `total_size`, `reclaimable_size`, `reclaim_exact`, `score`, `score_breakdown`, `risk`, `efficiency`, `remove_first`, `deletion` (`enabled`, `enabled_by`, `min_score`, `min_score_by`, `skip`), `project`, `created`, `last_used` |
+| `candidates[]` | `id`, `type`, `name`, `resource_id`, `class`, `summary`, `reasons`, `total_size`, `reclaimable_size`, `reclaim_exact`, `score`, `reclaim_score`, `safety_score`, `score_breakdown`, `risk`, `efficiency`, `remove_first`, `deletion` (`enabled`, `enabled_by`, `min_score`, `min_score_by`, `skip`), `project`, `created`, `last_used` |
+| `selection` | the deletion set: `goal` (`target`, `free`, `all`), `include_review`, `disk_target`, `disk_used`, `required`, `max_deletion`, `candidates` (IDs, in deletion order), `recovered`, `recovered_exact`, `disk_after`, `reached`, `note`, `held` (`id`, `kind`: `blocked` or `max_deletion`, `reason`) |
 | `layer_sizes` | `layerdb`, `inferred` or `unavailable` |
 | `warnings` | data that could not be collected |
 
@@ -233,7 +305,7 @@ file.
 changed (`~`, class or reclaimable size) candidates, the totals before and
 after, and whether the Docker state and the policy are the same.
 
-## 9. Guarantees
+## 10. Guarantees
 
 - **Read-only.** Three tests enforce it for every command, `orca plan`
   included:

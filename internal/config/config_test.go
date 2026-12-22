@@ -352,3 +352,34 @@ func TestLoadOverridesRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestParseDiskTargetAndMaxDeletion(t *testing.T) {
+	for _, tt := range []struct {
+		yaml string
+		want float64
+	}{
+		{"", gc.DefaultDiskTarget},
+		{"disk: {target: 50%}\n", 50},
+		{"disk: {warning: 60%}\n", 55}, // unset: follows a lowered warning level
+		{"disk: {warning: 90%, critical: 92%}\n", gc.DefaultDiskTarget},
+	} {
+		cfg, err := Parse([]byte(tt.yaml))
+		if err != nil || cfg.GC.DiskTarget != tt.want {
+			t.Errorf("%q: target %v, %v; want %v", tt.yaml, cfg.GC.DiskTarget, err, tt.want)
+		}
+	}
+	cfg, err := Parse([]byte("gc: {max_deletion: 50GB}\n"))
+	if err != nil || cfg.GC.MaxDeletion != 50e9 {
+		t.Errorf("max_deletion = %d, %v", cfg.GC.MaxDeletion, err)
+	}
+	for name, data := range map[string]string{
+		"target at warning":    "disk: {target: 70%}\n",
+		"target above warning": "disk: {warning: 60%, target: 65%}\n",
+		"target zero":          "disk: {target: 0}\n",
+		"bad max_deletion":     "gc: {max_deletion: lots}\n",
+	} {
+		if _, err := Parse([]byte(data)); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+}

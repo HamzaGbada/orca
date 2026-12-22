@@ -138,3 +138,78 @@ func TestExplainShowsDeletionPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestGoalFlagErrors(t *testing.T) {
+	connect := func(context.Context, Options) (*Services, error) {
+		return &Services{Close: func() error { return nil }}, nil // no GC service: planning would panic
+	}
+	for _, args := range [][]string{
+		{"plan", "--all", "--free", "1GB"},
+		{"plan", "--free", "lots"},
+		{"plan", "--free", "0"},
+		{"gc", "--dry-run", "--free", "-5GB"},
+		{"explain", "x", "--all", "--free", "1GB"},
+	} {
+		if code, _, stderr := run(connect, args...); code != exitUsage || !strings.Contains(stderr, "--") {
+			t.Errorf("orca %v: exit %d, stderr %q, want a usage error", args, code, stderr)
+		}
+	}
+}
+
+func TestPlanShowsSelection(t *testing.T) {
+	used, after := 85.3, 69.7
+	p := gc.Plan{Candidates: []gc.Candidate{
+		{ID: "image:a", Type: gc.Image, Name: "a:1", Class: gc.Safe, ReclaimableSize: 4000, ReclaimExact: true},
+		{ID: "container:c", Type: gc.Container, Name: "c", Class: gc.Safe, ReclaimableSize: 1000, ReclaimExact: true},
+		{ID: "image:b", Type: gc.Image, Name: "b:1", Class: gc.Safe, ReclaimableSize: 500, ReclaimExact: true},
+	}}
+	p.Selection = &gc.Selection{Goal: gc.GoalTarget, DiskTarget: 65, DiskUsed: &used, Required: 9000,
+		Candidates: []string{"container:c", "image:a"}, Recovered: 7000, DiskAfter: &after,
+		Note: "the allowed candidates free at least 7kB, short of the 9kB needed",
+		Held: []gc.Held{{ID: "image:b", Kind: gc.HeldCapped, Reason: "over"}}, MaxDeletion: 7000}
+	var b strings.Builder
+	writePlan(&b, p)
+	writePlanDetails(&b, p)
+	out := b.String()
+	for _, want := range []string{
+		"DELETION SET (what orca gc would delete, highest score first):",
+		"goal: bring the disk from 85.3% to the 65% target: free 9kB",
+		"1 image                        4kB",
+		"1 container                    1kB",
+		"+ layers shared between them   2kB",
+		"frees at least 7kB → disk about 69.7% used",
+		"goal NOT reached: the allowed candidates free at least 7kB",
+		"1 allowed candidate(s) left out to stay within gc.max_deletion (7kB)",
+		"; deletion order #1", "; deletion order #2",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "blocked") {
+		t.Errorf("no candidate is blocked:\n%s", out)
+	}
+
+	b.Reset()
+	p.Selection = &gc.Selection{Goal: gc.GoalTarget, DiskTarget: 65, Candidates: []string{}, Reached: true, Note: "the disk is 50.0% used, already below the 65% target"}
+	writePlan(&b, p)
+	if !strings.Contains(b.String(), "DELETION SET: nothing (goal: bring the disk down to the 65% target)\n  the disk is 50.0% used") {
+		t.Errorf("empty selection:\n%s", b.String())
+	}
+}
+
+func TestExplainShowsScoreParts(t *testing.T) {
+	c := gc.Candidate{Type: gc.Image, Name: "i:1", Class: gc.Safe, Score: 37.5, ReclaimScore: 75, SafetyScore: 50, Risk: 2,
+		ScoreBreakdown: &gc.ScoreBreakdown{Reclaim: 0.8, Age: 0.667, Activity: 0, Ambiguity: 0}}
+	var b strings.Builder
+	writeExplanation(&b, gc.Explanation{Type: gc.Image, Name: "i:1", ResourceID: "i:1", Size: -1, Status: gc.StatusCandidate, Candidate: &c}, false)
+	for _, want := range []string{
+		"Score 37.5 = reclaim 75.0 × safety 50.0 / 100",
+		"reclaim: size 0.800, age 0.667",
+		"safety:  risk 2, project activity 0.000, ambiguity 0",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("explain output missing %q:\n%s", want, b.String())
+		}
+	}
+}

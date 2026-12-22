@@ -49,9 +49,16 @@ func TestScoring(t *testing.T) {
 	if !(big.Score > active.Score) || active.ScoreBreakdown.Activity != 1 {
 		t.Errorf("an active project must lower the score: big %.1f, active %.1f (%+v)", big.Score, active.Score, active.ScoreBreakdown)
 	}
-	// Breakdown for big: reclaim 1 (the largest), age 1 (200 days > 90).
-	if b := big.ScoreBreakdown; b.Reclaim != 1 || b.Age != 1 || big.Score != 80 {
-		t.Errorf("big breakdown %+v score %.1f, want reclaim 1, age 1, score 80", b, big.Score)
+	// Breakdown for big: reclaim 1 (the largest), age 1 (200 days > 90), so
+	// a reclaim score of 100; a pullable image has risk 2, so safety 50;
+	// score 100 × 50 / 100 = 50.
+	if b := big.ScoreBreakdown; b.Reclaim != 1 || b.Age != 1 || big.ReclaimScore != 100 || big.SafetyScore != 50 || big.Score != 50 {
+		t.Errorf("big breakdown %+v, reclaim %.1f, safety %.1f, score %.1f; want 1, 1, 100, 50, 50", b, big.ReclaimScore, big.SafetyScore, big.Score)
+	}
+	// The active project (activity 1) lowers safety by the activity weight:
+	// 50 × (1 − 0.2) = 40.
+	if active.SafetyScore != 40 || active.ReclaimScore != 100 || active.Score != 40 {
+		t.Errorf("active: reclaim %.1f, safety %.1f, score %.1f; want 100, 40, 40", active.ReclaimScore, active.SafetyScore, active.Score)
 	}
 	if big.Risk != 2 || big.Efficiency != 2500 {
 		t.Errorf("pullable image risk/efficiency = %d/%.0f, want 2/2500", big.Risk, big.Efficiency)
@@ -179,5 +186,46 @@ func TestDiffPlans(t *testing.T) {
 	}
 	if len(d.Changed) != 1 || d.Changed[0].ID != "image:sha256:tool" || d.Changed[0].OldClass != Safe || d.Changed[0].NewClass != Review {
 		t.Errorf("changed = %+v", d.Changed)
+	}
+}
+
+func TestSafetyRanksEqualReclaim(t *testing.T) {
+	// Same size, same age: the easier a resource is to get back, the safer,
+	// and the higher it ranks.
+	f := newFixture().
+		image("sha256:pull", []string{"p"}, tags("pull:1"), digest("p@sha256:1"), created(daysAgo(200)), sizes(500, 0)).
+		image("sha256:dang", []string{"d"}, created(daysAgo(200)), sizes(500, 0)).
+		buildCache("cache1", 500, daysAgo(200))
+	f.volume("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") // a 64-hex name: anonymous
+	inv := f.build()
+	inv.Volumes[0].Size = 500
+	inv.Volumes[0].CreatedAt = daysAgo(200)
+	a := analyze(t, inv, noReview())
+
+	want := map[string]float64{
+		"buildcache:cache1": 100, // risk 1: rebuilt by the next build
+		"image:sha256:dang": 100, // risk 1: untagged
+		"image:sha256:pull": 50,  // risk 2: pull again
+		"volume:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": 25, // risk 4: anonymous, its data is gone
+	}
+	for id, safety := range want {
+		c := a.cand(id)
+		if c == nil || c.SafetyScore != safety || c.ReclaimScore != 100 || c.Score != safety {
+			t.Errorf("%s: %+v, want safety %.0f, reclaim 100, score %.0f", id, c, safety, safety)
+		}
+	}
+}
+
+func TestSafetyStaysWithinBounds(t *testing.T) {
+	// Weights above 1 would make a safety factor negative: it stops at 0.
+	f := newFixture().
+		image("sha256:a", []string{"a"}, tags("a:1"), digest("a@sha256:1"), imgLabels("com.orca.project", "live"), sizes(10, 0)).
+		image("sha256:o", []string{"o"}, tags("o:1"), digest("o@sha256:1"), sizes(1, 0)).
+		container("livec", "livec", "sha256:o", "running", now).labelContainer("livec", "com.orca.project", "live")
+	p := noReview()
+	p.Weights = Weights{Reclaim: 0, Age: 0, Activity: 5, Ambiguity: 5}
+	c := analyze(t, f.build(), p).cand("image:sha256:a")
+	if c.SafetyScore != 0 || c.ReclaimScore != 0 || c.Score != 0 {
+		t.Errorf("extreme weights: reclaim %.1f, safety %.1f, score %.1f; want 0, 0, 0", c.ReclaimScore, c.SafetyScore, c.Score)
 	}
 }

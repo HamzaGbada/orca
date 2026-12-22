@@ -327,6 +327,19 @@ func TestPlanInvariants(t *testing.T) {
 		t.Errorf("SAFE total %d exceeds SAFE+REVIEW %d", p.Totals.Safe, p.Totals.SafeAndReview)
 	}
 
+	// The real host's deletion sets are in a dependency-safe order and
+	// pass the check an executor runs on a plan file.
+	for _, g := range []gc.Goal{{All: true}, {All: true, IncludeReview: true}} {
+		s := a.Select(g)
+		if err := a.Plan.CheckOrder(); err != nil {
+			t.Errorf("deletion set %+v: %v", g, err)
+		}
+		if strings.Contains(s.Note, "BUG") {
+			t.Errorf("deletion set %+v: %s", g, s.Note)
+		}
+	}
+	a.Plan.Selection = nil // the plan compared below has no selection
+
 	again, err := gc.Analyze(inv, config.Default().GC)
 	if err != nil {
 		t.Fatal(err)

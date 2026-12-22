@@ -7,11 +7,20 @@ change CLI output and JSON fields.
 
 ## [Unreleased]
 
-Policy engine (start of Sprint 3). Still read-only: no command can delete or
-modify anything.
+Policy engine and deletion set (start of Sprint 3). Still read-only: no
+command can delete or modify anything.
 
 ### Added
 
+- **Deletion set:** what `orca gc` would delete, chosen highest-ranked first
+  until a goal is met. By default the goal is the new `disk.target` (65%):
+  free just enough to get there. `--free <size>` and `--all` set another
+  goal; `--include-review` adds REVIEW candidates after SAFE ones. A
+  candidate is taken together with what must be removed before it, and is
+  blocked if one of those isn't allowed. `gc.max_deletion` caps what one set
+  frees. Shown in `orca plan` (DELETION SET), numbered in `--details`,
+  explained per resource by `orca explain`, and recorded in the plan file
+  (`selection`).
 - **Deletion policy:** which SAFE and REVIEW candidates `orca gc` may delete,
   per type (`gc.images`, `gc.containers`, `gc.volumes`, `gc.build_cache`:
   `enabled`, `min_score`) and globally (`gc.min_score`). It never changes a
@@ -30,12 +39,24 @@ modify anything.
   with the same validation as the file.
 - The plan file records the deletion policy per candidate (`deletion`) and
   the new settings under `policy`.
+- **Deletion order:** the deletion set is listed in a dependency-safe order
+  (a topological order of the deletion graph; between independent
+  candidates: build cache, containers, images, volumes). A dependency cycle
+  empties the set with a warning. The set is verified before use: every ID
+  a candidate of the plan, listed once, allowed, and after everything that
+  must be removed before it.
 
 ### Changed
 
 - **Volume deletion is disabled by default** (`gc.volumes.enabled: false`).
   Classes are unchanged: volumes are still SAFE or REVIEW, and listed as
   skipped.
+- **The score is now a priority:** `reclaim score × safety score / 100`.
+  The reclaim score (size and age) and the safety score (100 / risk, lowered
+  for an active project or uncertain ownership) are in the plan file
+  (`reclaim_score`, `safety_score`) and in `orca explain`. At equal size and
+  age, safer resources now rank higher, so every score and the ranking
+  change; `gc.min_score` compares the new score.
 
 ## [0.3.0] - 2026-12-05
 

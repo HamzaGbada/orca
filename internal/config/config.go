@@ -77,6 +77,7 @@ type file struct {
 		Warning   *percent `yaml:"warning"`
 		Critical  *percent `yaml:"critical"`
 		Emergency *percent `yaml:"emergency"`
+		Target    *percent `yaml:"target"`
 	} `yaml:"disk"`
 	Logs *struct {
 		LargeThreshold *size `yaml:"large_threshold"`
@@ -102,8 +103,9 @@ type file struct {
 			Activity  *float64 `yaml:"activity"`
 			Ambiguity *float64 `yaml:"ambiguity"`
 		} `yaml:"weights"`
-		MinScore *float64 `yaml:"min_score"`
-		Images   *struct {
+		MinScore    *float64 `yaml:"min_score"`
+		MaxDeletion *size    `yaml:"max_deletion"`
+		Images      *struct {
 			typeRule  `yaml:",inline"`
 			Retention *dur `yaml:"retention"`
 		} `yaml:"images"`
@@ -280,6 +282,16 @@ func Parse(data []byte) (Config, error) {
 	if err := cfg.Disk.Validate(); err != nil {
 		return Config{}, err
 	}
+	// The target must leave the warning level behind. Unset, it follows a
+	// lowered warning level, so existing files keep working.
+	if d := f.Disk; d != nil && d.Target != nil {
+		cfg.GC.DiskTarget = float64(*d.Target)
+		if cfg.GC.DiskTarget >= cfg.Disk.Warning {
+			return Config{}, fmt.Errorf("disk.target (%g%%) must be below disk.warning (%g%%)", cfg.GC.DiskTarget, cfg.Disk.Warning)
+		}
+	} else {
+		cfg.GC.DiskTarget = min(gc.DefaultDiskTarget, cfg.Disk.Warning-5)
+	}
 	if cfg.LargeLogBytes <= 0 {
 		return Config{}, fmt.Errorf("logs.large_threshold must be positive")
 	}
@@ -304,6 +316,7 @@ func Parse(data []byte) (Config, error) {
 		if g.MinScore != nil {
 			cfg.GC.MinScore = g.MinScore
 		}
+		setIf(&cfg.GC.MaxDeletion, (*int64)(g.MaxDeletion))
 		var images *typeRule
 		if i := g.Images; i != nil {
 			images = &i.typeRule

@@ -39,6 +39,8 @@ type Plan struct {
 	Totals      Totals        `json:"totals"`
 	Kept        []KeptSummary `json:"kept"`
 	Candidates  []Candidate   `json:"candidates"`
+	// Selection is the deletion set, when one was computed (Select).
+	Selection *Selection `json:"selection,omitempty"`
 	// LayerSizes is "layerdb" (exact), "inferred" or "unavailable".
 	LayerSizes string   `json:"layer_sizes"`
 	Warnings   []string `json:"warnings,omitempty"`
@@ -74,7 +76,9 @@ type PolicyRef struct {
 	// Types are the per-type deletion rules, by type.
 	Types map[Type]TypeRule `json:"types,omitempty"`
 	// Projects are the per-project policies, by project name.
-	Projects map[string]ProjectRef `json:"projects,omitempty"`
+	Projects    map[string]ProjectRef `json:"projects,omitempty"`
+	DiskTarget  float64               `json:"disk_target"`
+	MaxDeletion int64                 `json:"max_deletion,omitempty"`
 }
 
 // ProjectRef is a project policy as recorded in a plan.
@@ -124,8 +128,13 @@ type Candidate struct {
 	ReclaimableSize int64 `json:"reclaimable_size"`
 	ReclaimExact    bool  `json:"reclaim_exact"`
 	// Score ranks SAFE and REVIEW candidates (higher first); it never
-	// changes a class.
-	Score          float64         `json:"score,omitempty"`
+	// changes a class. It is the priority ReclaimScore * SafetyScore / 100.
+	Score float64 `json:"score,omitempty"`
+	// ReclaimScore (0-100) is the value of removing it: size and age.
+	ReclaimScore float64 `json:"reclaim_score,omitempty"`
+	// SafetyScore (0-100) is how safe removing it is: 100 / Risk, lowered
+	// for an active project or uncertain ownership or size.
+	SafetyScore    float64         `json:"safety_score,omitempty"`
 	ScoreBreakdown *ScoreBreakdown `json:"score_breakdown,omitempty"`
 	// Risk is the relative cost of being wrong; Efficiency is
 	// ReclaimableSize / Risk, to order work.

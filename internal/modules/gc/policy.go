@@ -57,6 +57,13 @@ type Policy struct {
 	Types map[Type]TypeRule
 	// Projects are the per-project rules (projects.<name>), by project name.
 	Projects map[string]ProjectPolicy
+
+	// DiskTarget is the used percentage of the data-root filesystem that
+	// the deletion set aims for (disk.target).
+	DiskTarget float64
+	// MaxDeletion caps the bytes one deletion set may free (gc.max_deletion);
+	// 0 sets no cap.
+	MaxDeletion int64
 }
 
 // TypeRule is the deletion rule of one resource type. A nil field inherits
@@ -124,8 +131,13 @@ func DefaultPolicy() Policy {
 			Volume:     {Enabled: ptr(false)},
 			BuildCache: {Enabled: ptr(true)},
 		},
+		DiskTarget: DefaultDiskTarget,
 	}
 }
+
+// DefaultDiskTarget is the default disk.target, in percent. It must stay
+// below the disk warning level (see config).
+const DefaultDiskTarget = 65.0
 
 func ptr[T any](v T) *T { return &v }
 
@@ -147,6 +159,12 @@ func (p Policy) Validate() error {
 	}
 	if err := checkScore("gc.min_score", p.MinScore); err != nil {
 		return err
+	}
+	if !(p.DiskTarget > 0 && p.DiskTarget < 100) {
+		return fmt.Errorf("disk.target must be between 0%% and 100%%, got %g%%", p.DiskTarget)
+	}
+	if p.MaxDeletion < 0 {
+		return fmt.Errorf("gc.max_deletion must not be negative")
 	}
 	for _, t := range DeletableTypes {
 		if err := checkScore("gc."+ConfigKey(t)+".min_score", p.Types[t].MinScore); err != nil {

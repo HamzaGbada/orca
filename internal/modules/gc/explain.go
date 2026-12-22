@@ -36,9 +36,12 @@ type Explanation struct {
 	// from it.
 	KeptBy *KeptBy `json:"kept_by,omitempty"`
 	// Notes add context, e.g. which images free a layer.
-	Notes     []string `json:"notes,omitempty"`
-	DependsOn []Link   `json:"depends_on,omitempty"`
-	UsedBy    []Link   `json:"used_by,omitempty"`
+	Notes []string `json:"notes,omitempty"`
+	// Selection is where a candidate stands in the deletion set, when one
+	// was computed.
+	Selection string `json:"selection,omitempty"`
+	DependsOn []Link `json:"depends_on,omitempty"`
+	UsedBy    []Link `json:"used_by,omitempty"`
 }
 
 // KeptBy is the reachability path of a kept resource.
@@ -126,7 +129,8 @@ func (a *Analysis) Explain(id string) (Explanation, error) {
 	if !ok {
 		return Explanation{}, fmt.Errorf("unknown resource %s", id)
 	}
-	e := Explanation{ID: id, Type: r.typ, Name: r.name, ResourceID: r.dockerID, Size: r.size, Roots: a.mark.roots[id]}
+	e := Explanation{ID: id, Type: r.typ, Name: r.name, ResourceID: r.dockerID, Size: r.size, Roots: a.mark.roots[id],
+		Selection: a.SelectionStatus(id)}
 
 	if c := a.cands[id]; c != nil {
 		cc := *c

@@ -12,6 +12,10 @@ disk:
   warning: 70%
   critical: 85%
   emergency: 95%
+  # orca gc frees just enough to bring the disk down to this level (the
+  # deletion set). Must be below warning; unset, it is 65% or 5 points
+  # below warning, whichever is lower.
+  target: 65%
 
 logs:
   # Container logs at least this large are reported as large (decimal units).
@@ -45,7 +49,9 @@ gc:
   review:
     recent: 24h                    # created or used within this window
     large: 10GB                    # they would free at least this much
-  # Ranking only; a score never changes a classification.
+  # Ranking only; a score never changes a classification. score = reclaim
+  # score (reclaim, age) × safety score (100 / risk, lowered by activity and
+  # ambiguity) / 100: see docs/gc-planning.md.
   weights:
     reclaim: 0.5
     age: 0.3
@@ -58,6 +64,7 @@ gc:
   #   projects.<name>.<type>  →  gc.<type>  →  gc.min_score
   # Explicit protection (labels, volume rules, strict projects) beats all.
   # min_score: 50                  # global minimum score (default: none)
+  max_deletion: 0                  # cap on what one deletion set may free, e.g. 50GB; 0 = no cap
   images:
     enabled: true
     retention: 0                   # keep images created or last used within this window (a policy root)

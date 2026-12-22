@@ -325,12 +325,18 @@ func (a *Analysis) propagateDependencies() {
 	}
 }
 
-// Score weights (see Policy.Weights):
+// The score is a priority made of two parts (weights: Policy.Weights):
 //
-//	score = 100 * ( Reclaim   * log(1+reclaim)/log(1+max reclaim in plan)
-//	              + Age       * min(days since last use / 90, 1)
-//	              - Activity  * (1 - min(days since project activity / 30, 1))
-//	              - Ambiguity * (1 if ownership or size is uncertain) )
+//	reclaim score = 100 * (Reclaim * size + Age * age) / (Reclaim + Age)
+//	    size = log(1+reclaim)/log(1+max reclaim in plan)
+//	    age  = min(days since last use / 90, 1)
+//	safety score  = 100 / risk
+//	                * max(0, 1 - Activity  * (1 - min(days since project activity / 30, 1)))
+//	                * max(0, 1 - Ambiguity * (1 if ownership or size is uncertain))
+//	score         = reclaim score * safety score / 100
+//
+// Both parts and the score are rounded to 0.1, the score computed from the
+// rounded parts, so an explanation multiplies exactly.
 const (
 	ageHorizon      = 90 * duration.Day
 	activityHorizon = 30 * duration.Day
@@ -365,12 +371,16 @@ func (a *Analysis) score() {
 		if ambiguity(r) != "" || sizeUnknown(r) {
 			b.Ambiguity = 1
 		}
-		s := 100 * (w.Reclaim*b.Reclaim + w.Age*b.Age - w.Activity*b.Activity - w.Ambiguity*b.Ambiguity)
-		c.Score = math.Round(s*10) / 10
+		c.Risk = risk(r, c)
+		var reclaim float64
+		if w.Reclaim+w.Age > 0 {
+			reclaim = 100 * (w.Reclaim*b.Reclaim + w.Age*b.Age) / (w.Reclaim + w.Age)
+		}
+		safety := 100 / float64(c.Risk) * max(0, 1-w.Activity*b.Activity) * max(0, 1-w.Ambiguity*b.Ambiguity)
+		c.ReclaimScore, c.SafetyScore = round1(reclaim), round1(safety)
+		c.Score = round1(c.ReclaimScore * c.SafetyScore / 100)
 		b = ScoreBreakdown{Reclaim: round3(b.Reclaim), Age: round3(b.Age), Activity: round3(b.Activity), Ambiguity: b.Ambiguity}
 		c.ScoreBreakdown = &b
-
-		c.Risk = risk(r, c)
 		c.Efficiency = math.Round(float64(c.ReclaimableSize) / float64(c.Risk))
 	}
 }
@@ -426,6 +436,8 @@ func (a *Analysis) assemble(inv inventory.Inventory) Plan {
 			MinScore:                  a.policy.MinScore,
 			Types:                     a.policy.Types,
 			Projects:                  projectRefs(a.policy.Projects),
+			DiskTarget:                a.policy.DiskTarget,
+			MaxDeletion:               a.policy.MaxDeletion,
 		},
 		LayerSizes: inv.LayerSizes,
 		Warnings:   append([]string{}, inv.Warnings...),
@@ -600,6 +612,8 @@ func appendUnique(ss []string, s string) []string {
 }
 
 func round3(f float64) float64 { return math.Round(f*1000) / 1000 }
+
+func round1(f float64) float64 { return math.Round(f*10) / 10 }
 
 // sizeText renders bytes with decimal units, as the docker CLI does.
 func sizeText(b int64) string {
