@@ -13,8 +13,10 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 )
 
-// fakeDocker is the Docker host of these tests: a Remover and an Inspector
-// over a set of live resources. It records every call, in order.
+// fakeDocker is the Docker host of these tests: a Remover, an Inspector
+// and an event source over a set of live resources. It records every call,
+// in order. Its clock runs 1h ahead of Orca's, and each removal logs the
+// events Docker logs.
 type fakeDocker struct {
 	live       map[string]Snapshot // by Docker ID
 	refuse     map[string]error    // removal fails with this error
@@ -23,11 +25,68 @@ type fakeDocker struct {
 	inspectErr map[string]error
 	calls      []string
 	onCall     func(call string)
+
+	clock     time.Time // the daemon's clock, advanced by tick
+	log       []engine.Event
+	eventsErr error
+	windows   [][2]time.Time // every Events call's since and until
+}
+
+const daemonAhead = time.Hour
+
+// tick advances both clocks: Orca's (the executor's now) and the daemon's.
+func (d *fakeDocker) tick() time.Time {
+	d.clock = d.clock.Add(time.Second)
+	return d.clock.Add(-daemonAhead)
+}
+
+// emit logs an event at the daemon's current time.
+func (d *fakeDocker) emit(typ, action, actor string) {
+	d.log = append(d.log, engine.Event{Type: typ, Action: action, ActorID: actor, Time: d.clock})
+}
+
+func (d *fakeDocker) Events(_ context.Context, since, until time.Time) ([]engine.Event, error) {
+	d.windows = append(d.windows, [2]time.Time{since, until})
+	if d.eventsErr != nil {
+		return nil, d.eventsErr
+	}
+	var out []engine.Event
+	for _, ev := range d.log {
+		if !ev.Time.Before(since) && !ev.Time.After(until) {
+			out = append(out, ev)
+		}
+	}
+	return out, nil
+}
+
+// fakePlanner returns checker (nil: everything still allowed) and counts
+// its fresh looks; before is called at each one.
+type fakePlanner struct {
+	d       *fakeDocker
+	checker fakeChecker
+	err     error
+	plans   int
+	before  func(n int)
+}
+
+type fakeChecker map[string]string // candidate ID -> why not
+
+func (c fakeChecker) Recheck(cand gc.Candidate) string { return c[cand.ID] }
+
+func (p *fakePlanner) Plan(context.Context) (Checker, time.Time, error) {
+	p.plans++
+	if p.before != nil {
+		p.before(p.plans)
+	}
+	if p.err != nil {
+		return nil, time.Time{}, p.err
+	}
+	return p.checker, p.d.clock, nil
 }
 
 func newDocker(ids ...string) *fakeDocker {
 	d := &fakeDocker{live: map[string]Snapshot{}, refuse: map[string]error{}, stays: map[string]bool{},
-		vanish: map[string]bool{}, inspectErr: map[string]error{}}
+		vanish: map[string]bool{}, inspectErr: map[string]error{}, clock: t0.Add(daemonAhead)}
 	for _, id := range ids {
 		d.live[id] = Snapshot{Names: []string{id + "-name"}, Size: 100}
 	}
@@ -70,6 +129,17 @@ func (d *fakeDocker) remove(ctx context.Context, kind, id string) error {
 	}
 	if !d.stays[id] {
 		delete(d.live, id)
+		switch kind { // what Docker logs for a removal
+		case "rmi":
+			d.emit("image", "untag", id)
+			d.emit("image", "delete", id)
+		case "rm":
+			d.emit("container", "destroy", id)
+		case "volume-rm":
+			d.emit("volume", "destroy", id)
+		case "cache-rm":
+			d.emit("builder", "prune", "")
+		}
 	}
 	return nil
 }
@@ -100,10 +170,15 @@ func (d *fakeDocker) removals() []string {
 var t0 = time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 
 func newExecutor(d *fakeDocker) *Executor {
-	e := New(d, d)
-	tick := t0
-	e.now = func() time.Time { tick = tick.Add(time.Second); return tick }
+	e, _ := newExecutorPlanner(d)
 	return e
+}
+
+func newExecutorPlanner(d *fakeDocker) (*Executor, *fakePlanner) {
+	p := &fakePlanner{d: d, checker: fakeChecker{}}
+	e := New(d, d, d, p)
+	e.now = d.tick
+	return e, p
 }
 
 func cand(t gc.Type, dockerID string, removeFirst ...string) gc.Candidate {
@@ -262,7 +337,7 @@ func TestRunResourceAlreadyGone(t *testing.T) {
 		t.Errorf("statuses: %s", got)
 	}
 	for _, op := range ops[1:3] {
-		if op.Reason != alreadyGone || op.Error != "" {
+		if op.Reason != alreadyGone || op.Error != "" || !op.Race {
 			t.Errorf("%s: reason %q error %q", op.Name, op.Reason, op.Error)
 		}
 	}
@@ -399,5 +474,192 @@ func TestStateMachine(t *testing.T) {
 		if s.Final() != final {
 			t.Errorf("%s.Final() = %t", s, s.Final())
 		}
+	}
+}
+
+func TestRunPlansOnceWhenDockerIsQuiet(t *testing.T) {
+	d := newDocker("c1", "old", "img", "vol")
+	e, p := newExecutorPlanner(d)
+	if _, err := e.Run(context.Background(), mixedPlan()); err != nil {
+		t.Fatal(err)
+	}
+	// Orca's own removals log events too; they change nothing.
+	if p.plans != 1 {
+		t.Errorf("%d fresh looks, want 1", p.plans)
+	}
+	// One check per operation, on the daemon's clock (1h ahead), each
+	// window starting where the previous one ended: no event can fall
+	// between two checks.
+	if len(d.windows) != 4 || e.offset != daemonAhead {
+		t.Fatalf("windows %v, offset %v", d.windows, e.offset)
+	}
+	for i, w := range d.windows {
+		if !w[1].After(w[0]) {
+			t.Errorf("window %d is empty: %v", i, w)
+		}
+		if i > 0 && !w[0].Equal(d.windows[i-1][1]) {
+			t.Errorf("gap between windows %d and %d: %v", i-1, i, d.windows)
+		}
+	}
+}
+
+func TestRunReplansWhenDockerChanges(t *testing.T) {
+	// While Orca removes the container, someone starts a container from the
+	// image: the next fresh look no longer allows removing it.
+	d := newDocker("c1", "old", "img", "vol")
+	e, p := newExecutorPlanner(d)
+	d.onCall = func(call string) {
+		if call == "rm old" {
+			d.emit("container", "start", "web")
+		}
+	}
+	p.before = func(n int) {
+		if n == 2 {
+			p.checker = fakeChecker{"image:img": "no longer a candidate: kept by running container web"}
+		}
+	}
+	ops, err := e.Run(context.Background(), mixedPlan())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := statuses(ops); got != "c1-name=COMPLETED old-name=COMPLETED img-name=SKIPPED vol-name=COMPLETED" {
+		t.Errorf("statuses: %s", got)
+	}
+	img := ops[2]
+	if !img.Race || img.Reason != "changed since the plan: no longer a candidate: kept by running container web" || img.Snapshot == nil {
+		t.Errorf("image: %+v", img)
+	}
+	if p.plans != 2 || slices.Contains(d.calls, "rmi img") {
+		t.Errorf("%d fresh looks, calls %v", p.plans, d.calls)
+	}
+}
+
+func TestRunWatchesOnTheDaemonClock(t *testing.T) {
+	// The daemon's clock is 1h ahead: an event it logs right after the
+	// fresh look must still be seen.
+	d := newDocker("c1", "old", "img", "vol")
+	e, p := newExecutorPlanner(d)
+	d.onCall = func(call string) {
+		if call == "inspect c1" && p.plans == 1 {
+			d.emit("image", "tag", "img")
+		}
+	}
+	if _, err := e.Run(context.Background(), mixedPlan()); err != nil {
+		t.Fatal(err)
+	}
+	if p.plans != 2 {
+		t.Errorf("%d fresh looks, want 2: the tag event was missed", p.plans)
+	}
+}
+
+func TestRunIgnoresHarmlessEvents(t *testing.T) {
+	d := newDocker("c1", "old", "img", "vol")
+	e, p := newExecutorPlanner(d)
+	d.onCall = func(call string) {
+		if call == "inspect c1" {
+			for _, a := range []string{"health_status: healthy", "exec_start", "exec_die", "destroy", "untag", "prune", "top", "attach"} {
+				d.emit("container", a, "x")
+			}
+		}
+	}
+	if _, err := e.Run(context.Background(), mixedPlan()); err != nil {
+		t.Fatal(err)
+	}
+	if p.plans != 1 {
+		t.Errorf("%d fresh looks, want 1", p.plans)
+	}
+	// Any other action, an unknown one included, counts.
+	for _, a := range []string{"create", "start", "die", "tag", "pull", "mount", "commit", "reload", "something-new"} {
+		if !relevant(engine.Event{Action: a}) {
+			t.Errorf("%s must be relevant", a)
+		}
+	}
+}
+
+func TestRunFullEventHistoryCountsAsChange(t *testing.T) {
+	d := newDocker("c1", "old", "img", "vol")
+	e, p := newExecutorPlanner(d)
+	d.onCall = func(call string) {
+		if call == "inspect c1" && p.plans == 1 {
+			for range engine.EventHistory {
+				d.emit("container", "exec_start", "x") // harmless, but older events may be lost
+			}
+		}
+	}
+	if _, err := e.Run(context.Background(), mixedPlan()); err != nil {
+		t.Fatal(err)
+	}
+	if p.plans != 2 {
+		t.Errorf("%d fresh looks, want 2", p.plans)
+	}
+}
+
+func TestRunDockerKeepsChanging(t *testing.T) {
+	d := newDocker("c1", "old", "img", "vol")
+	e, p := newExecutorPlanner(d)
+	p.before = func(int) { d.emit("container", "start", "busy") } // a change at every look
+	ops, err := e.Run(context.Background(), mixedPlan())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.removals()) != 0 {
+		t.Errorf("removed while Docker kept changing: %v", d.removals())
+	}
+	for _, i := range []int{0, 1, 3} {
+		if op := ops[i]; op.Status != Skipped || !op.Race || op.Reason != errKeptChanging.Error() {
+			t.Errorf("%s: %+v", op.Name, op)
+		}
+	}
+	if p.plans != 3*3 { // three operations validated, three looks each
+		t.Errorf("%d fresh looks, want 9", p.plans)
+	}
+}
+
+func TestRunValidationCannotLook(t *testing.T) {
+	for name, tt := range map[string]struct {
+		setup  func(d *fakeDocker, p *fakePlanner)
+		status Status
+		want   string
+	}{
+		"planner fails": {func(_ *fakeDocker, p *fakePlanner) { p.err = errors.New("daemon gone") },
+			Failed, "validation: re-plan: daemon gone"},
+		"inconsistent inventory": {func(_ *fakeDocker, p *fakePlanner) { p.err = errKeptChanging },
+			Skipped, errKeptChanging.Error()},
+		"events fail": {func(d *fakeDocker, p *fakePlanner) {
+			p.before = func(int) { d.eventsErr = errors.New("stream closed") }
+		}, Failed, "validation: watching Docker: stream closed"},
+	} {
+		d := newDocker("c1", "old", "img", "vol")
+		e, p := newExecutorPlanner(d)
+		tt.setup(d, p)
+		ops, err := e.Run(context.Background(), mixedPlan())
+		if err != nil {
+			t.Fatal(err)
+		}
+		op := ops[0]
+		if got := op.Error + op.Reason; op.Status != tt.status || got != tt.want {
+			t.Errorf("%s: %s %q, want %s %q", name, op.Status, got, tt.status, tt.want)
+		}
+		if len(d.removals()) != 0 {
+			t.Errorf("%s: removed %v", name, d.removals())
+		}
+	}
+}
+
+func TestRunSkipsWhatThePlanNoLongerCovers(t *testing.T) {
+	d := newDocker("c1", "old", "img", "vol")
+	e, p := newExecutorPlanner(d)
+	p.checker = fakeChecker{"volume:vol": "now PROTECTED: labelled orca.gc.protected"}
+	ops, err := e.Run(context.Background(), mixedPlan())
+	if err != nil {
+		t.Fatal(err)
+	}
+	vol := ops[3]
+	if vol.Status != Skipped || !vol.Race || vol.Reason != "changed since the plan: now PROTECTED: labelled orca.gc.protected" ||
+		vol.Snapshot == nil || slices.Contains(d.calls, "volume-rm vol") {
+		t.Errorf("volume: %+v, calls %v", vol, d.calls)
+	}
+	if ops[0].Race || ops[2].Race {
+		t.Error("race set on an operation that ran as planned")
 	}
 }

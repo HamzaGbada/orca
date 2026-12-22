@@ -31,6 +31,7 @@ var readOnlyDockerCalls = map[string]bool{
 	"VolumeList":       true,
 	"NetworkList":      true,
 	"DiskUsage":        true,
+	"Events":           true, // past events in a bounded window: read-only (ADR 0002)
 	"Close":            true,
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
@@ -27,17 +28,49 @@ type Inspector interface {
 	Inspect(ctx context.Context, t gc.Type, dockerID string) (Snapshot, error)
 }
 
+// Checker decides whether a candidate of the plan being executed may still
+// be removed: "" if so, else why not (gc.Analysis.Recheck).
+type Checker interface {
+	Recheck(c gc.Candidate) string
+}
+
+// Planner takes a fresh look at Docker with the current policy. It also
+// returns the daemon's clock when it started looking: events after that
+// time may be missing from the result.
+type Planner interface {
+	Plan(ctx context.Context) (Checker, time.Time, error)
+}
+
+// Events lists what happened in the engine (engine.Engine.Events).
+type Events interface {
+	Events(ctx context.Context, since, until time.Time) ([]engine.Event, error)
+}
+
 // Executor runs deletion sets. It is the only holder of a Remover.
 type Executor struct {
 	remover remover.Remover
 	inspect Inspector
+	events  Events
+	planner Planner
 	now     func() time.Time
+
+	// The current fresh look at Docker, and the window of events already
+	// known not to change it: everything up to since, on the daemon's
+	// clock, which is offset from Orca's.
+	checker Checker
+	since   time.Time
+	offset  time.Duration
 }
 
-// New returns an executor that removes through r and reads through i.
-func New(r remover.Remover, i Inspector) *Executor {
-	return &Executor{remover: r, inspect: i, now: time.Now}
+// New returns an executor that removes through r, reads resources through
+// i, watches changes through ev and re-plans through p.
+func New(r remover.Remover, i Inspector, ev Events, p Planner) *Executor {
+	return &Executor{remover: r, inspect: i, events: ev, planner: p, now: time.Now}
 }
+
+// maxPlans bounds the fresh looks taken for one operation while Docker
+// keeps changing.
+const maxPlans = 3
 
 // alreadyGone is the reason of an operation whose resource disappeared
 // before Orca removed it: nothing was deleted, and operations waiting for
@@ -54,6 +87,10 @@ const alreadyGone = "already removed by someone else"
 //   - an operation waiting for one that did not complete is SKIPPED (an
 //     image whose container could not be removed is kept), and the others
 //     go on;
+//   - validation re-checks each operation against a fresh look at Docker
+//     (S3-009, S3-010): one at the start, and a new one whenever Docker
+//     reports an event that could change a decision. An operation the
+//     plan no longer covers is SKIPPED, marked as a race;
 //   - once ctx is cancelled, operations not yet removing are ABORTED.
 //
 // It returns every operation in its final status.
@@ -68,10 +105,14 @@ func (e *Executor) Run(ctx context.Context, p gc.Plan) ([]Operation, error) {
 	if err != nil {
 		return nil, err
 	}
+	cands := make(map[string]gc.Candidate, len(p.Candidates))
+	for _, c := range p.Candidates {
+		cands[c.ID] = c
+	}
 	byID := make(map[string]*Operation, len(ops))
 	for _, op := range ops {
 		byID[op.ID] = op
-		e.run(ctx, op, byID)
+		e.run(ctx, op, cands[op.ResourceID], byID)
 	}
 	out := make([]Operation, len(ops))
 	for i, op := range ops {
@@ -80,7 +121,7 @@ func (e *Executor) Run(ctx context.Context, p gc.Plan) ([]Operation, error) {
 	return out, nil
 }
 
-func (e *Executor) run(ctx context.Context, op *Operation, byID map[string]*Operation) {
+func (e *Executor) run(ctx context.Context, op *Operation, c gc.Candidate, byID map[string]*Operation) {
 	if ctx.Err() != nil {
 		op.Reason = "the run was stopped"
 		op.to(Aborted, e.now())
@@ -94,12 +135,23 @@ func (e *Executor) run(ctx context.Context, op *Operation, byID map[string]*Oper
 		}
 	}
 
-	// Validate and snapshot.
+	// Validate and snapshot: Docker as it is now, then the resource.
 	op.to(Validating, e.now())
+	err := e.current(ctx)
+	switch {
+	case errors.Is(err, errKeptChanging):
+		op.Race, op.Reason = true, err.Error()
+		op.to(Skipped, e.now())
+		return
+	case err != nil:
+		op.Error = "validation: " + err.Error()
+		op.to(Failed, e.now())
+		return
+	}
 	snap, err := e.inspect.Inspect(ctx, op.ResourceType, op.DockerID)
 	switch {
 	case errors.Is(err, engine.ErrNotFound):
-		op.Reason = alreadyGone
+		op.Race, op.Reason = true, alreadyGone
 		op.to(Skipped, e.now())
 		return
 	case err != nil:
@@ -109,6 +161,11 @@ func (e *Executor) run(ctx context.Context, op *Operation, byID map[string]*Oper
 	}
 	snap.CapturedAt = e.now()
 	op.Snapshot = &snap
+	if why := e.checker.Recheck(c); why != "" {
+		op.Race, op.Reason = true, "changed since the plan: "+why
+		op.to(Skipped, e.now())
+		return
+	}
 	if ctx.Err() != nil {
 		op.Reason = "the run was stopped"
 		op.to(Aborted, e.now())
@@ -123,7 +180,7 @@ func (e *Executor) run(ctx context.Context, op *Operation, byID map[string]*Oper
 	err = e.remove(ctx, op)
 	switch {
 	case errors.Is(err, engine.ErrNotFound):
-		op.Reason = alreadyGone
+		op.Race, op.Reason = true, alreadyGone
 		op.to(Skipped, e.now())
 		return
 	case err != nil:
@@ -145,6 +202,76 @@ func (e *Executor) run(ctx context.Context, op *Operation, byID map[string]*Oper
 		op.Error = "verification: still present after removal"
 		op.to(Failed, e.now())
 	}
+}
+
+// current makes sure the checker reflects Docker as it is now: it takes a
+// fresh look at the first call, and again whenever Docker reports a
+// relevant event since the last look, up to maxPlans times.
+func (e *Executor) current(ctx context.Context) error {
+	for range maxPlans {
+		if e.checker != nil {
+			changed, err := e.changed(ctx)
+			if err != nil {
+				return err
+			}
+			if !changed {
+				return nil
+			}
+		}
+		base := e.now()
+		c, since, err := e.planner.Plan(ctx)
+		if err != nil {
+			if errors.Is(err, errKeptChanging) {
+				return err
+			}
+			return fmt.Errorf("re-plan: %w", err)
+		}
+		e.checker, e.since, e.offset = c, since, since.Sub(base)
+	}
+	changed, err := e.changed(ctx)
+	switch {
+	case err != nil:
+		return err
+	case changed:
+		return errKeptChanging
+	}
+	return nil
+}
+
+// changed reports whether Docker had a relevant event since the last look
+// or check; if not, the checked window is extended to now. A full event
+// history may be missing older events: it counts as a change.
+func (e *Executor) changed(ctx context.Context) (bool, error) {
+	until := e.now().Add(e.offset) // the daemon's clock now
+	evs, err := e.events.Events(ctx, e.since, until)
+	if err != nil {
+		return false, fmt.Errorf("watching Docker: %w", err)
+	}
+	if len(evs) >= engine.EventHistory {
+		return true, nil
+	}
+	for _, ev := range evs {
+		if relevant(ev) {
+			return true, nil
+		}
+	}
+	e.since = until
+	return false, nil
+}
+
+// harmless are the event actions that can't make removing a planned
+// resource less safe: removals (Orca's own included: they only take
+// references away) and actions that only look at or use a running
+// container. Any other action, unknown ones included, means a fresh look.
+var harmless = map[string]bool{
+	"destroy": true, "delete": true, "untag": true, "prune": true, "remove": true,
+	"exec_create": true, "exec_start": true, "exec_die": true, "exec_detach": true,
+	"attach": true, "detach": true, "resize": true, "top": true,
+	"export": true, "save": true, "push": true, "copy": true, "archive-path": true, "extract-to-dir": true,
+}
+
+func relevant(ev engine.Event) bool {
+	return !harmless[ev.Action] && !strings.HasPrefix(ev.Action, "health_status")
 }
 
 // removed reports whether an operation's resource is gone, so operations

@@ -23,6 +23,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/drivers/filesystem"
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
 	"github.com/HamzaGbada/orca/internal/modules/discovery"
+	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/graph"
 	"github.com/HamzaGbada/orca/internal/modules/inventory"
@@ -348,4 +349,71 @@ func TestPlanInvariants(t *testing.T) {
 		t.Errorf("same inventory, different plan: %+v", d)
 	}
 	t.Logf("%d candidates; SAFE %d bytes (exact=%t); layer sizes: %s", len(p.Candidates), p.Totals.Safe, p.Totals.SafeExact, inv.LayerSizes)
+}
+
+// The executor's read side against the real daemon (S3-009/010): the
+// daemon's clock, its event history, and a fresh look that, when Docker
+// did not change, re-validates every operation of the plan. Nothing is
+// removed: the executor itself is not run.
+func TestExecutorReadsRealDocker(t *testing.T) {
+	e := connect(t)
+	ctx := context.Background()
+	info, err := e.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.SystemTime.IsZero() {
+		t.Fatal("the daemon reports no clock")
+	}
+	if skew := time.Since(info.SystemTime).Abs(); info.Local() && skew > time.Minute {
+		t.Errorf("local daemon clock is %s off", skew)
+	}
+	start := time.Now()
+	if _, err := e.Events(ctx, info.SystemTime.Add(-time.Hour), info.SystemTime); err != nil {
+		t.Fatalf("events: %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("a past events window took %s: the stream did not end at until", d)
+	}
+
+	cfg := config.Default()
+	c := inventory.NewCollector(e, filesystem.Measurer{}, filesystem.LayerDB{}, inventory.Options{
+		Disk: cfg.Disk, LargeLogBytes: cfg.LargeLogBytes, Volumes: cfg.Volumes,
+	})
+	inv, err := c.Collect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := gc.Analyze(inv, cfg.GC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel := plan.Select(gc.Goal{All: true, IncludeReview: true})
+
+	checker, since, err := executor.NewPlanner(c, cfg.GC).Plan(ctx)
+	if err != nil {
+		t.Fatalf("fresh look: %v", err)
+	}
+	if since.Before(info.SystemTime) {
+		t.Errorf("fresh look since %v, before the earlier Info %v", since, info.SystemTime)
+	}
+	fresh := checker.(*gc.Analysis)
+	if fresh.Plan.Inventory.Snapshot != plan.Plan.Inventory.Snapshot {
+		t.Skip("Docker changed between the two looks; re-run on a quiet daemon")
+	}
+	byID := map[string]gc.Candidate{}
+	for _, cand := range plan.Plan.Candidates {
+		byID[cand.ID] = cand
+	}
+	in := executor.NewInspector(e)
+	for _, id := range sel.Candidates {
+		cand := byID[id]
+		if why := checker.Recheck(cand); why != "" {
+			t.Errorf("%s: nothing changed, yet re-validation says %q", id, why)
+		}
+		if _, err := in.Inspect(ctx, cand.Type, cand.ResourceID); err != nil {
+			t.Errorf("inspect %s: %v", id, err)
+		}
+	}
+	t.Logf("%d operations re-validated; daemon clock %s", len(sel.Candidates), info.SystemTime.Format(time.RFC3339Nano))
 }

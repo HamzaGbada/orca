@@ -23,7 +23,7 @@ import (
 // mutating method (remove, prune, kill...) never belongs here: deletion is
 // the separate remover.Remover contract (ADR 0002).
 var readOnlyEngine = []string{
-	"BuildCache", "Close", "ContainerDetails", "Containers", "DiskUsage", "ImageHistory",
+	"BuildCache", "Close", "ContainerDetails", "Containers", "DiskUsage", "Events", "ImageHistory",
 	"ImageLayers", "Images", "ImagesSize", "Info", "Networks", "VolumeUsage", "Volumes",
 }
 

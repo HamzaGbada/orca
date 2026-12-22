@@ -83,6 +83,7 @@ func (c *Collector) collectOnce(ctx context.Context) (Inventory, error) {
 	if err != nil {
 		return inv, err
 	}
+	inv.DaemonTime = info.SystemTime
 	inv.Host = Host{
 		Address:         info.Host,
 		ServerVersion:   info.ServerVersion,

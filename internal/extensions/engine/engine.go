@@ -59,6 +59,12 @@ type Engine interface {
 	// containers.
 	ImagesSize(ctx context.Context) (int64, error)
 
+	// Events returns what happened in the engine between since and until,
+	// both on the daemon's clock (DaemonInfo.SystemTime), oldest first. An
+	// until in the daemon's future is waited for. The daemon keeps only its
+	// last EventHistory events: an answer that long may lack older ones.
+	Events(ctx context.Context, since, until time.Time) ([]Event, error)
+
 	Close() error
 }
 
@@ -83,6 +89,21 @@ type DaemonInfo struct {
 	Paused        int
 	Stopped       int
 	Images        int
+	// SystemTime is the daemon's clock when it answered; zero if it did
+	// not report one.
+	SystemTime time.Time
+}
+
+// EventHistory is how many recent events the Docker daemon keeps.
+const EventHistory = 256
+
+// Event is one thing that happened in the engine: a container started, an
+// image was tagged, a volume destroyed...
+type Event struct {
+	Type    string // container, image, volume, network, builder, daemon...
+	Action  string // create, start, die, tag, destroy, prune...
+	ActorID string // container or image ID, volume name...
+	Time    time.Time
 }
 
 // Local reports whether the daemon runs on this host (Unix socket), so its

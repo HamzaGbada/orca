@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/HamzaGbada/orca/internal/modules/inventory"
 )
 
 // mixedSet has one candidate of each deletable type, plus an image whose
@@ -152,5 +154,106 @@ func TestCheckOrderRejectsEditedPlans(t *testing.T) {
 	}
 	if err := (Plan{}).CheckOrder(); err != nil {
 		t.Errorf("a plan without a selection: %v", err)
+	}
+}
+
+// recheckBase: image x with its stopped container, image y, an anonymous
+// volume; all SAFE, all selected.
+func recheckBase() *fixture {
+	f := newFixture().
+		image("sha256:x", []string{"x"}, tags("x:1"), digest("x@sha256:1"), sizes(5000, 0)).
+		container("old", "old", "sha256:x", "exited", daysAgo(60)).
+		image("sha256:y", []string{"y"}, tags("y:1"), digest("y@sha256:1"), sizes(3000, 0))
+	f.volume(strings.Repeat("a", 64))
+	return f
+}
+
+func recheckPolicy() Policy {
+	p := noReview()
+	p.Types[Volume] = TypeRule{Enabled: ptr(true)}
+	return p
+}
+
+func planned(t *testing.T, inv inventory.Inventory, p Policy) map[string]Candidate {
+	t.Helper()
+	a := analyze(t, inv, p)
+	a.Select(Goal{All: true, IncludeReview: true})
+	out := map[string]Candidate{}
+	for _, id := range a.Plan.Selection.Candidates {
+		out[id] = *a.cand(id)
+	}
+	if len(out) != 4 {
+		t.Fatalf("selected %v, want 4", a.Plan.Selection.Candidates)
+	}
+	return out
+}
+
+func TestRecheckUnchanged(t *testing.T) {
+	plan := planned(t, recheckBase().build(), recheckPolicy())
+	now := analyze(t, recheckBase().build(), recheckPolicy())
+	for id, c := range plan {
+		if why := now.Recheck(c); why != "" {
+			t.Errorf("%s: %q, want no change", id, why)
+		}
+	}
+	// Orca removed the container itself: the image's remove_first shrinks.
+	f := recheckBase()
+	f.containers = nil
+	if why := analyze(t, f.build(), recheckPolicy()).Recheck(plan["image:sha256:x"]); why != "" {
+		t.Errorf("after its container was removed: %q", why)
+	}
+}
+
+func TestRecheckDetectsChanges(t *testing.T) {
+	vol := "volume:" + strings.Repeat("a", 64)
+	plan := planned(t, recheckBase().build(), recheckPolicy())
+	for name, tt := range map[string]struct {
+		id     string
+		change func(f *fixture, p *Policy) inventory.Inventory
+		want   string
+	}{
+		"now in use": {"image:sha256:y", func(f *fixture, _ *Policy) inventory.Inventory {
+			return f.container("web", "web", "sha256:y", "running", now).build()
+		}, "no longer a candidate: kept by "},
+		"gone": {"image:sha256:y", func(f *fixture, _ *Policy) inventory.Inventory {
+			f.images, f.sets = f.images[:1], f.sets[:1]
+			return f.build()
+		}, "no longer in Docker"},
+		"recreated": {vol, func(f *fixture, _ *Policy) inventory.Inventory {
+			inv := f.build()
+			inv.Volumes[0].CreatedAt = now
+			return inv
+		}, "recreated since the plan"},
+		"less safe": {"image:sha256:x", func(f *fixture, p *Policy) inventory.Inventory {
+			p.ReviewLarge = 4000
+			return f.build()
+		}, "now REVIEW: "},
+		"policy": {"image:sha256:y", func(f *fixture, p *Policy) inventory.Inventory {
+			p.Types[Image] = TypeRule{Enabled: ptr(false)}
+			return f.build()
+		}, "the deletion policy now skips it: disabled by gc.images.enabled"},
+		"new dependent": {"image:sha256:y", func(f *fixture, _ *Policy) inventory.Inventory {
+			return f.container("late", "late", "sha256:y", "exited", daysAgo(50)).build()
+		}, "now must be removed after container late, which the plan doesn't hold"},
+	} {
+		p := recheckPolicy()
+		inv := tt.change(recheckBase(), &p)
+		why := analyze(t, inv, p).Recheck(plan[tt.id])
+		if !strings.HasPrefix(why, tt.want) {
+			t.Errorf("%s: %q, want %q", name, why, tt.want)
+		}
+	}
+}
+
+func TestRecheckAllowsSaferNow(t *testing.T) {
+	// Planned as REVIEW (with --include-review), SAFE now: still removable.
+	p := recheckPolicy()
+	p.ReviewLarge = 4000
+	plan := planned(t, recheckBase().build(), p)
+	if plan["image:sha256:x"].Class != Review {
+		t.Fatalf("x planned as %s", plan["image:sha256:x"].Class)
+	}
+	if why := analyze(t, recheckBase().build(), recheckPolicy()).Recheck(plan["image:sha256:x"]); why != "" {
+		t.Errorf("REVIEW to SAFE: %q", why)
 	}
 }

@@ -2,6 +2,7 @@ package gc
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -121,4 +122,48 @@ func (p Plan) CheckOrder() error {
 		}
 	}
 	return nil
+}
+
+// Recheck compares a candidate of an earlier plan with this analysis, taken
+// later, right before the candidate is removed (S3-009). It returns "" when
+// removing it is still what the plan decided, or why it no longer is:
+//   - it is no longer in Docker, or no longer a candidate (in use, now
+//     protected...), or was recreated since the plan;
+//   - it became less safe: SAFE before, REVIEW now (REVIEW becoming SAFE is
+//     fine);
+//   - the deletion policy now skips it;
+//   - something new must be removed before it, which the plan doesn't hold.
+//
+// What Orca removed itself meanwhile only ever shortens remove_first.
+func (a *Analysis) Recheck(c Candidate) string {
+	f := a.cands[c.ID]
+	if f == nil {
+		if _, ok := a.ix.res[c.ID]; !ok {
+			return "no longer in Docker"
+		}
+		e, _ := a.Explain(c.ID)
+		if e.KeptBy != nil {
+			return "no longer a candidate: kept by " + e.KeptBy.Root.Reason
+		}
+		return "no longer a candidate"
+	}
+	switch {
+	case (f.Created == nil) != (c.Created == nil) || (f.Created != nil && !f.Created.Equal(*c.Created)):
+		return "recreated since the plan"
+	case f.Class != Safe && !(f.Class == Review && c.Class == Review):
+		return fmt.Sprintf("now %s: %s", f.Class, f.Summary)
+	case f.Deletion == nil || f.Deletion.Skip != "":
+		skip := "no deletion policy"
+		if f.Deletion != nil {
+			skip = f.Deletion.Skip
+		}
+		return "the deletion policy now skips it: " + skip
+	}
+	for _, dep := range f.RemoveFirst {
+		if !slices.Contains(c.RemoveFirst, dep) {
+			d := a.cands[dep]
+			return fmt.Sprintf("now must be removed after %s %s, which the plan doesn't hold", d.Type, d.Name)
+		}
+	}
+	return ""
 }

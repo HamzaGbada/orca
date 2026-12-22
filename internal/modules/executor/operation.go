@@ -61,7 +61,10 @@ type Operation struct {
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
 	// Reason says why it was skipped or aborted; Error what went wrong.
 	Reason string `json:"reason,omitempty"`
-	Error  string `json:"error,omitempty"`
+	// Race is set when Docker changed under the plan: the resource was
+	// removed by someone else, or the plan no longer covers it (S3-010).
+	Race  bool   `json:"race,omitempty"`
+	Error string `json:"error,omitempty"`
 	// Snapshot is the resource as validation saw it, right before removal.
 	Snapshot *Snapshot `json:"snapshot,omitempty"`
 }

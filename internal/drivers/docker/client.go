@@ -1,13 +1,15 @@
 // Package docker implements engine.Engine on top of the Docker Engine API.
 //
 // This is the only package in Orca that imports the Moby SDK. It only issues
-// read-only API calls (ping, info, version, list, inspect, disk usage).
+// read-only API calls (ping, info, version, list, inspect, disk usage,
+// events).
 package docker
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,7 +141,29 @@ func (c *Client) Info(ctx context.Context) (engine.DaemonInfo, error) {
 		Paused:        i.ContainersPaused,
 		Stopped:       i.ContainersStopped,
 		Images:        i.Images,
+		SystemTime:    parseTime(i.SystemTime),
 	}, nil
+}
+
+func (c *Client) Events(ctx context.Context, since, until time.Time) ([]engine.Event, error) {
+	unix := func(t time.Time) string { return fmt.Sprintf("%d.%09d", t.Unix(), t.Nanosecond()) }
+	res := c.api.Events(ctx, client.EventsListOptions{Since: unix(since), Until: unix(until)})
+	var out []engine.Event
+	for {
+		select {
+		case m := <-res.Messages:
+			t := time.Unix(0, m.TimeNano)
+			if m.TimeNano == 0 {
+				t = time.Unix(m.Time, 0)
+			}
+			out = append(out, engine.Event{Type: string(m.Type), Action: string(m.Action), ActorID: m.Actor.ID, Time: t})
+		case err := <-res.Err:
+			if errors.Is(err, io.EOF) { // the daemon closes the stream at until
+				return out, nil
+			}
+			return nil, fmt.Errorf("docker events: %w", err)
+		}
+	}
 }
 
 func (c *Client) DiskUsage(ctx context.Context) (engine.DiskUsage, error) {

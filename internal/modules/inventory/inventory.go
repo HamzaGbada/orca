@@ -17,6 +17,10 @@ import (
 // Inventory is one snapshot of Docker's resources.
 type Inventory struct {
 	CollectedAt time.Time
+	// DaemonTime is the daemon's clock when collection started (zero if
+	// it reports none): engine events after it may be missing from the
+	// snapshot.
+	DaemonTime time.Time
 	// Consistent is true when no container, image or volume was added,
 	// removed or changed state while the snapshot was taken.
 	Consistent bool
