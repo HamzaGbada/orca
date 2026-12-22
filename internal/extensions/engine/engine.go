@@ -4,8 +4,10 @@
 // on this package, never on a concrete SDK; the Docker implementation lives in
 // internal/drivers/docker, the only package allowed to import the Moby SDK.
 //
-// The contract is read-only on purpose: Sprint 0-2 must not be able to delete,
-// modify or write anything in Docker-managed storage.
+// The contract is read-only on purpose: nothing holding an Engine can delete,
+// modify or write anything in Docker-managed storage. Deletion has its own
+// contract, internal/extensions/remover, that only the executor may use
+// (ADR 0002).
 package engine
 
 import (

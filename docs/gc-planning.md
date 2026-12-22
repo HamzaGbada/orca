@@ -316,7 +316,9 @@ after, and whether the Docker state and the policy are the same.
     except `orca graph -o` writing your output file and `--open` starting
     your browser.
 
-  See `tests/architecture_test.go` and `tests/readonly_test.go`.
+  See `tests/architecture_test.go` and `tests/readonly_test.go`. Deletion,
+  when `orca gc` gets it, goes through a separate contract that only the
+  executor can reach; `orca plan` can't ([ADR 0002](adr/0002-deletion-boundary.md)).
 - **Protected stays protected.** Protection is decided before
   reachability and heuristics, and nothing re-classifies it.
 - **No double counting.** Exclusive layers are counted per image; shared

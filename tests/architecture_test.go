@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -135,6 +136,46 @@ func TestDockerDriverIsReadOnly(t *testing.T) {
 			recv, ok := sel.X.(*ast.SelectorExpr)
 			if ok && recv.Sel.Name == "api" && !readOnlyDockerCalls[sel.Sel.Name] {
 				t.Errorf("%s calls api.%s, which is not in the read-only allowlist", f.path, sel.Sel.Name)
+			}
+			return true
+		})
+	}
+}
+
+// removerImporters are the only packages that may import the deletion
+// contract (ADR 0002): the executor that deletes, the composition root that
+// wires it, and the drivers that implement it. No other module, and no
+// controller, can reach a Remover.
+var removerImporters = []string{
+	"internal/modules/executor",
+	"internal/bootstrap",
+	"internal/drivers/",
+}
+
+func mayUseRemover(pkgDir string) bool {
+	for _, p := range removerImporters {
+		if pkgDir == p || (strings.HasSuffix(p, "/") && strings.HasPrefix(pkgDir+"/", p)) {
+			return true
+		}
+	}
+	return pkgDir == "internal/extensions/remover"
+}
+
+// The deletion contract is reachable only where ADR 0002 allows it: by
+// import, and, since a Go interface is satisfied structurally, by calling
+// its methods through a look-alike interface declared elsewhere.
+func TestOnlyExecutorUsesRemover(t *testing.T) {
+	const contract = "github.com/HamzaGbada/orca/internal/extensions/remover"
+	for _, f := range sourceFiles(t) {
+		if mayUseRemover(f.pkgDir) {
+			continue
+		}
+		if slices.Contains(imports(f), contract) {
+			t.Errorf("%s imports the deletion contract; only %v may (ADR 0002)", f.path, removerImporters)
+		}
+		ast.Inspect(f.ast, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok && slices.Contains(removerMethods, sel.Sel.Name) {
+				t.Errorf("%s uses %s, a deletion method; only %v may (ADR 0002)", f.path, sel.Sel.Name, removerImporters)
 			}
 			return true
 		})

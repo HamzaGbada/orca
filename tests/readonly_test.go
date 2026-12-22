@@ -10,6 +10,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
 	"github.com/HamzaGbada/orca/internal/extensions/fsmeasure"
 	"github.com/HamzaGbada/orca/internal/extensions/layerstore"
+	"github.com/HamzaGbada/orca/internal/extensions/remover"
 )
 
 // Sprint 0-2 guarantee: no code path reachable from any orca command
@@ -19,11 +20,23 @@ import (
 
 // readOnlyEngine lists the methods the engine contract may have. Adding a
 // method fails this test until the method is reviewed and listed here; a
-// mutating method (remove, prune, kill...) must not be added before the
-// policy-gated executor of Sprint 3.
+// mutating method (remove, prune, kill...) never belongs here: deletion is
+// the separate remover.Remover contract (ADR 0002).
 var readOnlyEngine = []string{
 	"BuildCache", "Close", "ContainerDetails", "Containers", "DiskUsage", "ImageHistory",
 	"ImageLayers", "Images", "ImagesSize", "Info", "Networks", "VolumeUsage", "Volumes",
+}
+
+// removerMethods lists the deletion contract (ADR 0002). Each method
+// removes one named resource, never forced; a new one (prune, kill, force
+// remove...) fails TestRemoverContract until it is reviewed and listed.
+var removerMethods = []string{"RemoveBuildCache", "RemoveContainer", "RemoveImage", "RemoveVolume"}
+
+func TestRemoverContract(t *testing.T) {
+	got := methods(reflect.TypeOf((*remover.Remover)(nil)).Elem())
+	if strings.Join(got, ",") != strings.Join(removerMethods, ",") {
+		t.Errorf("remover.Remover methods changed:\n got  %v\n want %v\nreview the new methods (one resource, never forced), then update removerMethods and ADR 0002", got, removerMethods)
+	}
 }
 
 func methods(t reflect.Type) []string {

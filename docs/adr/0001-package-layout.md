@@ -1,6 +1,6 @@
 # ADR 0001: Package layout
 
-**Status:** accepted (Sprint 0)
+**Status:** accepted (Sprint 0); amended by [ADR 0002](0002-deletion-boundary.md) (deletion contract)
 
 ## Context
 

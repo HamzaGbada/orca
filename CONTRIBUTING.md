@@ -13,7 +13,8 @@ Code must be `gofmt`-formatted and pass `go vet`.
 
 ## Layout
 
-See [ADR 0001](docs/adr/0001-package-layout.md).
+See [ADR 0001](docs/adr/0001-package-layout.md) and
+[ADR 0002](docs/adr/0002-deletion-boundary.md) (the deletion boundary).
 
 ```text
 cmd/orca/               entry point
@@ -39,6 +40,11 @@ Rules, enforced by `tests/architecture_test.go`:
    `engine.Engine` contract only has reviewed read-only methods, and no code
    writes, renames or removes files or runs programs outside the reviewed
    exceptions.
+5. Deletion has its own contract, `internal/extensions/remover`: four
+   methods, each removing one named resource, never forced. Only the
+   executor (`internal/modules/executor`), `bootstrap` and drivers may use
+   it; no other module or controller may import it or call its methods.
+   See [ADR 0002](docs/adr/0002-deletion-boundary.md).
 
 ## Safety rules
 
