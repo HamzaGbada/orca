@@ -48,18 +48,20 @@ type Services struct {
 	Storage   *storage.Service
 	Inventory *inventory.Collector
 	GC        *gc.Service
-	// NewExecutor returns an executor for one deleting run of orca gc.
-	NewExecutor func(ctx context.Context) (Executor, error)
+	// NewExecutor returns an executor for one deleting run of orca gc,
+	// started as o says (for the audit log).
+	NewExecutor func(ctx context.Context, o executor.Origin) (Executor, error)
 	// ConfigSource is the configuration file in use, "" for defaults.
 	ConfigSource string
 	Close        func() error
 }
 
 // Executor runs a deletion set (executor.Executor): Check refuses a plan
-// before anything is touched, Run deletes.
+// before anything is touched, Run deletes, Log locates the run's audit log.
 type Executor interface {
 	Check(ctx context.Context, p gc.Plan) error
 	Run(ctx context.Context, p gc.Plan) ([]executor.Operation, error)
+	Log() string
 }
 
 // Options are the connection settings common to every command.

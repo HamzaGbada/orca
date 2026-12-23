@@ -89,6 +89,10 @@ var allowedMutations = map[string]bool{
 	// orca gc --plan: creates a new plan file in the current directory,
 	// never overwriting one.
 	"internal/controller/cli/gc.go os.OpenFile": true,
+	// The audit log of deleting runs: creates its directory and one new
+	// journal file per run, never overwriting one.
+	"internal/drivers/jsonl/jsonl.go os.MkdirAll": true,
+	"internal/drivers/jsonl/jsonl.go os.OpenFile": true,
 }
 
 func TestNoFilesystemMutation(t *testing.T) {

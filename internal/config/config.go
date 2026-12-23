@@ -47,6 +47,9 @@ type Config struct {
 	Hosts map[string]Host
 	// GC configures the garbage-collection planner (orca plan).
 	GC gc.Policy
+	// HistoryDir holds the audit logs of deleting runs; "" for the default
+	// (DefaultHistoryDir).
+	HistoryDir string
 }
 
 // Host is a named Docker daemon.
@@ -121,6 +124,9 @@ type file struct {
 		Containers *typeRule `yaml:"containers"`
 		Volumes    *typeRule `yaml:"volumes"`
 	} `yaml:"projects"`
+	History *struct {
+		Dir *string `yaml:"dir"`
+	} `yaml:"history"`
 }
 
 // typeRule is the deletion rule of one resource type (gc.<type>,
@@ -255,6 +261,36 @@ func DefaultPath() string {
 	return filepath.Join(dir, "orca", "config.yaml")
 }
 
+// DefaultHistoryDir is where audit logs go when history.dir is not set:
+// /var/lib/orca/history for root, else $XDG_STATE_HOME/orca/history
+// ($HOME/.local/state when XDG_STATE_HOME is unset).
+func DefaultHistoryDir(root bool) string {
+	if root {
+		return "/var/lib/orca/history"
+	}
+	dir := os.Getenv("XDG_STATE_HOME")
+	if dir == "" {
+		home, _ := os.UserHomeDir()
+		dir = filepath.Join(home, ".local", "state")
+	}
+	return filepath.Join(dir, "orca", "history")
+}
+
+// historyDir validates history.dir: an absolute path, "~/" expanded.
+func historyDir(dir string) (string, error) {
+	if rest, ok := strings.CutPrefix(dir, "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("history.dir: %w", err)
+		}
+		dir = filepath.Join(home, rest)
+	}
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("history.dir: %q is not an absolute path", dir)
+	}
+	return filepath.Clean(dir), nil
+}
+
 // Parse decodes and validates a YAML configuration over the defaults.
 func Parse(data []byte) (Config, error) {
 	var f file
@@ -361,6 +397,13 @@ func Parse(data []byte) (Config, error) {
 		if r := cfg.GC.Projects[name].Types[gc.Volume]; r.Enabled != nil && *r.Enabled {
 			return Config{}, fmt.Errorf("projects.%s.volumes.enabled: true contradicts volumes.protected_projects, which protects every volume of %s", name, name)
 		}
+	}
+	if f.History != nil && f.History.Dir != nil {
+		dir, err := historyDir(*f.History.Dir)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.HistoryDir = dir
 	}
 	if len(f.Hosts) > 0 {
 		cfg.Hosts = make(map[string]Host, len(f.Hosts))

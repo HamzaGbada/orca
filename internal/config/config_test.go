@@ -383,3 +383,37 @@ func TestParseDiskTargetAndMaxDeletion(t *testing.T) {
 		}
 	}
 }
+
+func TestParseHistoryDir(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	for in, want := range map[string]string{
+		"/srv/orca/history/": "/srv/orca/history",
+		"~/orca-history":     filepath.Join(home, "orca-history"),
+	} {
+		cfg, err := Parse([]byte("history:\n  dir: " + in + "\n"))
+		if err != nil || cfg.HistoryDir != want {
+			t.Errorf("%s: %q %v, want %q", in, cfg.HistoryDir, err, want)
+		}
+	}
+	if _, err := Parse([]byte("history:\n  dir: logs/orca\n")); err == nil || !strings.Contains(err.Error(), `history.dir: "logs/orca" is not an absolute path`) {
+		t.Errorf("relative dir: %v", err)
+	}
+	if cfg, _ := Parse(nil); cfg.HistoryDir != "" {
+		t.Errorf("default %q, want empty (DefaultHistoryDir)", cfg.HistoryDir)
+	}
+}
+
+func TestDefaultHistoryDir(t *testing.T) {
+	if got := DefaultHistoryDir(true); got != "/var/lib/orca/history" {
+		t.Errorf("root: %q", got)
+	}
+	t.Setenv("XDG_STATE_HOME", "/tmp/state")
+	if got := DefaultHistoryDir(false); got != "/tmp/state/orca/history" {
+		t.Errorf("XDG_STATE_HOME: %q", got)
+	}
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("HOME", "/home/someone")
+	if got := DefaultHistoryDir(false); got != "/home/someone/.local/state/orca/history" {
+		t.Errorf("no XDG_STATE_HOME: %q", got)
+	}
+}

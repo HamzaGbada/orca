@@ -371,5 +371,29 @@ Both deleting modes:
   The command fails (exit 1) if any removal failed, and exits 130 when
   interrupted.
 
-The audit log and the full post-execution report come later (Sprint 3,
-S3-019 and the GC report).
+### Audit log
+
+Every deleting run writes one audit log, `gc-run-<time>.jsonl`, in
+`history.dir` (default `/var/lib/orca/history` as root, else
+`$XDG_STATE_HOME/orca/history`, i.e. `~/.local/state/orca/history`;
+directory 0700, file 0600). The command prints where. It is JSON Lines,
+each line synced to disk before the run goes on:
+
+| `record` | When | Fields |
+|---|---|---|
+| `run` | before the first operation | `run_id`, `timestamp`, `orca_version`, `mode` (`execute`, `interactive`), `plan_file`, `plan` (`generated_at`, `snapshot`, `policy_version`, `daemon`, `goal`), `operations` |
+| `start` | right before a removal call | `timestamp`, `id`, `operation`, `resource`, `name` |
+| `operation` | when an operation ends, whatever its status | `timestamp`, `id`, `operation` (`remove_image`…), `type`, `resource` (the Docker ID), `name`, `size` (the plan's estimate), `score`, `reason` (why the plan chose it), `status`, `recovered`, `recovered_from`, `why` (skipped or aborted), `race`, `error`, `snapshot` |
+| `end` | after the last operation | `timestamp`, `completed`, `skipped`, `failed`, `aborted`, `recovered` (measured bytes) |
+
+A `start` without its `operation` record means the run stopped during that
+removal call (a crash); a missing `end`, that it stopped before the end.
+
+**No audit log, no deletion.** If the log can't be created or its first
+record written, nothing is deleted. If a write fails later, the run stops
+as if interrupted: no removal call is made without its `start` record, the
+remaining operations are ABORTED, and the command fails.
+
+A refused or cancelled run (wrong confirmation, plan from another daemon)
+writes no log: nothing was attempted. The full post-execution report comes
+later (the GC report).

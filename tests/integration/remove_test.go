@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -226,6 +227,8 @@ func TestExecutorEndToEndOnRealDocker(t *testing.T) {
 	// own: the test's resources are seconds old, so no recent-review window
 	// and no retention; volumes allowed.
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // never the user's configuration
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state) // the audit log goes here, not into the user's history
 	svc, err := bootstrap.Connect(ctx, cli.Options{Timeout: 10 * time.Second, Overrides: []string{
 		"gc.review.recent=0", "gc.stopped_container_retention=0", "gc.build_cache_retention=0", "gc.volumes.enabled=true",
 	}})
@@ -262,18 +265,22 @@ func TestExecutorEndToEndOnRealDocker(t *testing.T) {
 	// A plan from another daemon is refused before anything is touched.
 	other := a.Plan
 	other.Daemon.ID = "not-this-daemon"
-	x, err := svc.NewExecutor(ctx)
+	origin := executor.Origin{Version: "integration", Mode: "execute", PlanFile: "/plans/test.json"}
+	x, err := svc.NewExecutor(ctx, origin)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := x.Check(ctx, other); err == nil || !strings.Contains(err.Error(), "another Docker daemon") {
 		t.Fatalf("Check of another daemon's plan: %v", err)
 	}
+	if x.Log() != "" {
+		t.Errorf("a refused plan started an audit log: %s", x.Log())
+	}
 	if imageGone(t, e, w.image) {
 		t.Fatal("the refused plan removed the image")
 	}
 
-	x, err = svc.NewExecutor(ctx)
+	x, err = svc.NewExecutor(ctx, origin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,6 +288,7 @@ func TestExecutorEndToEndOnRealDocker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkAuditLog(t, x.Log(), filepath.Join(state, "orca", "history"), len(ops))
 	for _, op := range ops {
 		freed := "not measured"
 		if op.Freed != nil {
@@ -310,4 +318,37 @@ func explain(a *gc.Analysis, id string) string {
 		return fmt.Sprintf("%s %s %v", x.Status, x.Candidate.Class, x.Candidate.Reasons)
 	}
 	return string(x.Status)
+}
+
+// checkAuditLog reads the run's audit log: in dir, private, a run record,
+// a start and an operation record for each (completed) operation, an end
+// record.
+func checkAuditLog(t *testing.T, path, dir string, ops int) {
+	t.Helper()
+	if filepath.Dir(path) != dir {
+		t.Fatalf("audit log %s, want it in %s", path, dir)
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("audit log: %v, mode %v", err, st.Mode())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := map[string]int{}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	for _, line := range lines {
+		var r map[string]any
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("not a JSON line: %q", line)
+		}
+		count[r["record"].(string)]++
+		if r["record"] == "operation" && (r["status"] != "COMPLETED" || r["recovered"] == nil) {
+			t.Errorf("operation record: %v", r)
+		}
+	}
+	if count["run"] != 1 || count["start"] != ops || count["operation"] != ops || count["end"] != 1 || len(lines) != 2+2*ops {
+		t.Errorf("records %v, want 1 run, %d start, %d operation, 1 end", count, ops, ops)
+	}
+	t.Logf("audit log %s: %d records", path, len(lines))
 }

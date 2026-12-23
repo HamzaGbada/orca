@@ -91,6 +91,13 @@ gc:
 #   orca plan --set gc.volumes.enabled=true --set projects.web.protection=strict
 # (project names containing a dot can only be set in this file).
 
+# Audit log of orca gc --interactive and --execute: one gc-run-<time>.jsonl
+# per deleting run (directory 0700, files 0600). Default:
+# /var/lib/orca/history as root, else $XDG_STATE_HOME/orca/history
+# (~/.local/state/orca/history). An absolute path; "~/" is expanded.
+# history:
+#   dir: /var/lib/orca/history
+
 # Named Docker daemons, used with --host <name> (none by default). See
 # docs/remote.md.
 # hosts:

@@ -42,7 +42,8 @@ Rules, enforced by `tests/architecture_test.go`:
 4. Read-only outside the executor (`tests/readonly_test.go`): the
    `engine.Engine` contract only has reviewed read-only methods, and no code
    writes, renames or removes files or runs programs outside the reviewed
-   exceptions (`orca graph -o`/`--open`, `orca gc --plan`'s plan file).
+   exceptions (`orca graph -o`/`--open`, `orca gc --plan`'s plan file, the
+   audit log's journal files in `internal/drivers/jsonl`).
 5. Deletion has its own contract, `internal/extensions/remover`: four
    methods, each removing one named resource, never forced. Only the
    executor (`internal/modules/executor`), `bootstrap` and drivers may use

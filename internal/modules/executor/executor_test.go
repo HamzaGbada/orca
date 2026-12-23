@@ -32,6 +32,8 @@ type fakeDocker struct {
 	log       []engine.Event
 	eventsErr error
 	windows   [][2]time.Time // every Events call's since and until
+
+	audit *fakeAudit
 }
 
 const daemonAhead = time.Hour
@@ -90,6 +92,7 @@ func (p *fakePlanner) Plan(context.Context) (Checker, time.Time, error) {
 func newDocker(ids ...string) *fakeDocker {
 	d := &fakeDocker{live: map[string]Snapshot{}, refuse: map[string]error{}, stays: map[string]bool{},
 		vanish: map[string]bool{}, inspectErr: map[string]error{}, clock: t0.Add(daemonAhead)}
+	d.audit = &fakeAudit{d: d}
 	for _, id := range ids {
 		d.live[id] = Snapshot{Names: []string{id + "-name"}, Size: 100, State: "exited"}
 	}
@@ -167,7 +170,7 @@ func (d *fakeDocker) Free(context.Context) (int64, error) { return d.free, d.fre
 func (d *fakeDocker) removals() []string {
 	var out []string
 	for _, c := range d.calls {
-		if !strings.HasPrefix(c, "inspect ") {
+		if !strings.HasPrefix(c, "inspect ") && !strings.HasPrefix(c, "audit ") {
 			out = append(out, c)
 		}
 	}
@@ -183,7 +186,7 @@ func newExecutor(d *fakeDocker) *Executor {
 
 func newExecutorPlanner(d *fakeDocker) (*Executor, *fakePlanner) {
 	p := &fakePlanner{d: d, checker: fakeChecker{}}
-	e := New(d, d, d, p, d)
+	e := New(d, d, d, p, d, d.audit, testOrigin)
 	e.now = d.tick
 	return e, p
 }
@@ -262,8 +265,9 @@ func TestRunIsTransactionLike(t *testing.T) {
 		"inspect img", "rmi img", "inspect img",
 		"inspect vol", "volume-rm vol", "inspect vol",
 	}
-	if !slices.Equal(d.calls, want) {
-		t.Errorf("calls:\n got  %v\n want %v", d.calls, want)
+	docker := slices.DeleteFunc(slices.Clone(d.calls), func(c string) bool { return strings.HasPrefix(c, "audit ") })
+	if !slices.Equal(docker, want) {
+		t.Errorf("calls:\n got  %v\n want %v", docker, want)
 	}
 }
 

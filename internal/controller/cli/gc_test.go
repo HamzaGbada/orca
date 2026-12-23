@@ -21,10 +21,14 @@ import (
 type fakeExecutor struct {
 	checkErr error
 	ops      []executor.Operation
+	runErr   error
 	onRun    func()
 	checked  bool
 	ran      *gc.Plan
+	origin   executor.Origin
 }
+
+func (f *fakeExecutor) Log() string { return "/state/orca/history/gc-run-1.jsonl" }
 
 func (f *fakeExecutor) Check(context.Context, gc.Plan) error { f.checked = true; return f.checkErr }
 func (f *fakeExecutor) Run(_ context.Context, p gc.Plan) ([]executor.Operation, error) {
@@ -32,7 +36,7 @@ func (f *fakeExecutor) Run(_ context.Context, p gc.Plan) ([]executor.Operation, 
 	if f.onRun != nil {
 		f.onRun()
 	}
-	return f.ops, nil
+	return f.ops, f.runErr
 }
 
 // gcPlan: a stopped container, its image (removed after it) and a volume,
@@ -72,8 +76,9 @@ func terminal(t *testing.T, on bool) {
 // executors created.
 func withExecutor(x *fakeExecutor, made *int) Connector {
 	return func(context.Context, Options) (*Services, error) {
-		return &Services{Close: func() error { return nil }, NewExecutor: func(context.Context) (Executor, error) {
+		return &Services{Close: func() error { return nil }, NewExecutor: func(_ context.Context, o executor.Origin) (Executor, error) {
 			*made++
+			x.origin = o
 			return x, nil
 		}}, nil
 	}
@@ -140,6 +145,12 @@ func TestGCExecute(t *testing.T) {
 	}
 	if !x.checked || x.ran == nil || !slices.Equal(x.ran.Selection.Candidates, p.Selection.Candidates) {
 		t.Errorf("checked %v, ran %+v", x.checked, x.ran)
+	}
+	if want := (executor.Origin{Version: Version, Mode: "execute", PlanFile: path}); x.origin != want {
+		t.Errorf("origin %+v, want %+v", x.origin, want)
+	}
+	if !strings.Contains(stderr, "Audit log: /state/orca/history/gc-run-1.jsonl") {
+		t.Errorf("stderr lacks the audit log:\n%s", stderr)
 	}
 	for _, want := range []string{`Type "DELETE 300B" to delete them`, "1   container   old-name   100B   unused", "3 to delete, freeing 300B."} {
 		if !strings.Contains(stderr, want) {
@@ -239,7 +250,7 @@ func interactiveRun(t *testing.T, answers string, x *fakeExecutor) (stderr strin
 	t.Helper()
 	var errOut, out bytes.Buffer
 	e := &env{in: bufio.NewReader(strings.NewReader(answers)), terminal: true, stdout: &out, stderr: &errOut,
-		svc: &Services{NewExecutor: func(context.Context) (Executor, error) { made++; return x, nil }}}
+		svc: &Services{NewExecutor: func(_ context.Context, o executor.Origin) (Executor, error) { made++; x.origin = o; return x, nil }}}
 	err = interactive(context.Background(), e, gcPlan())
 	return errOut.String(), made, err
 }
@@ -250,6 +261,9 @@ func TestInteractive(t *testing.T) {
 	stderr, _, err := interactiveRun(t, "y\nY\nyes\ny\n", x)
 	if err != nil || x.ran == nil || !slices.Equal(x.ran.Selection.Candidates, []string{"container:old", "image:img", "volume:vol"}) {
 		t.Fatalf("err %v, ran %+v\n%s", err, x.ran, stderr)
+	}
+	if want := (executor.Origin{Version: Version, Mode: "interactive"}); x.origin != want {
+		t.Errorf("origin %+v, want %+v", x.origin, want)
 	}
 	for _, want := range []string{"Candidate 1 of 3", "Type:   container\nName:   old-name\nSize:   100B\nScore:  50.0\nReason: unused",
 		"Delete the 3 approved resources, freeing at least 300B? [y/N]"} {
@@ -357,5 +371,27 @@ func TestGCExecuteInterrupted(t *testing.T) {
 	code := Run(ctx, []string{"gc", "--execute", writeGCPlan(t, gcPlan())}, strings.NewReader("DELETE 300B\n"), &out, &errOut, withExecutor(x, &made))
 	if code != exitInterrupted || !strings.Contains(out.String(), "the run was stopped") || !strings.Contains(out.String(), "; 1 aborted.") {
 		t.Errorf("exit %d, stdout:\n%s", code, out.String())
+	}
+}
+
+func TestGCExecuteAuditLogFails(t *testing.T) {
+	terminal(t, true)
+	path := writeGCPlan(t, gcPlan())
+	// Not created: nothing was run, no report.
+	x := &fakeExecutor{runErr: errors.New("audit log: permission denied: nothing was deleted")}
+	made := 0
+	code, stdout, stderr := runIn(withExecutor(x, &made), "DELETE 300B\n", "gc", "--execute", path)
+	if code != exitError || stdout != "" || !strings.Contains(stderr, "audit log: permission denied: nothing was deleted") {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	// Failed during the run: what was done is reported, and orca fails.
+	x = &fakeExecutor{runErr: errors.New("audit log /x: disk full: the run was stopped"), ops: []executor.Operation{
+		completed("old-name", 250),
+		{ResourceType: gc.Image, Name: "img-name", Status: executor.Aborted, Reason: "the audit log could not be written: disk full"},
+	}}
+	code, stdout, stderr = runIn(withExecutor(x, &made), "DELETE 300B\n", "gc", "--execute", path)
+	if code != exitError || !strings.Contains(stdout, "the audit log could not be written") ||
+		!strings.Contains(stderr, "Audit log: ") || !strings.Contains(stderr, "disk full: the run was stopped") {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }

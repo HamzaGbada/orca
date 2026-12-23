@@ -5,6 +5,7 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/controller/cli"
 	"github.com/HamzaGbada/orca/internal/drivers/docker"
 	"github.com/HamzaGbada/orca/internal/drivers/filesystem"
+	"github.com/HamzaGbada/orca/internal/drivers/jsonl"
 	"github.com/HamzaGbada/orca/internal/modules/discovery"
 	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
@@ -53,7 +55,7 @@ func Connect(ctx context.Context, opts cli.Options) (*cli.Services, error) {
 		Close:        dc.Close,
 		// The Remover reaches the executor only when a deleting run asks
 		// for one (ADR 0002, rule 4).
-		NewExecutor: func(ctx context.Context) (cli.Executor, error) {
+		NewExecutor: func(ctx context.Context, o executor.Origin) (cli.Executor, error) {
 			info, err := dc.Info(ctx)
 			if err != nil {
 				return nil, err
@@ -62,7 +64,12 @@ func Connect(ctx context.Context, opts cli.Options) (*cli.Services, error) {
 			if info.Local() {
 				disk = executor.NewDisk(fs, info.DataRoot)
 			}
-			return executor.New(dc, executor.NewInspector(dc), dc, executor.NewPlanner(collector, cfg.GC), disk), nil
+			history := cfg.HistoryDir
+			if history == "" {
+				history = config.DefaultHistoryDir(os.Geteuid() == 0)
+			}
+			return executor.New(dc, executor.NewInspector(dc), dc, executor.NewPlanner(collector, cfg.GC), disk,
+				jsonl.Dir(history), o), nil
 		},
 	}, nil
 }

@@ -126,6 +126,8 @@ projects:                                # optional per-project rules
   medical-rag: { protection: strict }
 hosts:                                   # optional: --host <name>, see docs/remote.md
   prod: { url: ssh://admin@prod.example.com }
+history:                                 # optional: where orca gc keeps its audit logs
+  dir: /srv/orca/history                 # default /var/lib/orca/history (root), ~/.local/state/orca/history
 ```
 
 `--set key=value` overrides any key for one run, e.g.
@@ -167,7 +169,10 @@ resource per call, never forced, and only from `orca gc --interactive` or
 each removal Orca looks at Docker again and skips what changed since the
 plan (now in use, recreated, protected, or no longer allowed by your current
 configuration); it removes only stopped containers, and verifies each
-removal. A plan file made on another Docker daemon is refused. Tests enforce
+removal. A plan file made on another Docker daemon is refused. Every deleting
+run writes an audit log (`gc-run-<time>.jsonl`, each line synced to disk as
+it happens, so a crash leaves an exact trace), and nothing is deleted if it
+can't be written. Tests enforce
 that every other command is read-only, and that only the executor can reach
 the removal calls (`tests/architecture_test.go`,
 [ADR 0002](docs/adr/0002-deletion-boundary.md)).

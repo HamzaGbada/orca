@@ -7,6 +7,8 @@ change CLI output and JSON fields.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
 Policy engine, deletion set and the first deletion (Sprint 3). Only
 `orca gc --interactive` and `orca gc --execute` delete, after a confirmation
 typed on a terminal; every other command is still read-only.
@@ -36,9 +38,16 @@ typed on a terminal; every other command is still read-only.
     (the builder's report for build cache, the change of free space on the
     data root otherwise; local daemon only); `--json` writes the operations;
     exit status 1 if any removal failed.
+- **Audit log** of every deleting run: `gc-run-<time>.jsonl` in
+  `history.dir` (new setting; default `/var/lib/orca/history` as root,
+  `~/.local/state/orca/history` otherwise). A run record, a record right
+  before each removal call and one when each operation ends (operation,
+  resource, size, score, reasons, status, recovered bytes, snapshot, race,
+  error), and an end record, each synced to disk as written. If the log
+  can't be written, nothing is deleted, or the run stops before its next
+  removal. `orca gc` prints where the log is.
 - The plan file records the daemon's ID (`daemon.id`). Plan files written
   before it can't be executed: make a new one.
-
 - **Deletion set:** what `orca gc` would delete, chosen highest-ranked first
   until a goal is met. By default the goal is the new `disk.target` (65%):
   free just enough to get there. `--free <size>` and `--all` set another
@@ -192,7 +201,8 @@ delete, modify or write anything in Docker-managed storage.
 - Prebuilt binaries for Linux and macOS (amd64, arm64), a verified
   `install.sh`, SHA-256 checksums and Sigstore signatures.
 
-[Unreleased]: https://github.com/HamzaGbada/orca/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/HamzaGbada/orca/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/HamzaGbada/orca/releases/tag/v0.4.0
 [0.3.0]: https://github.com/HamzaGbada/orca/releases/tag/v0.3.0
 [0.2.1]: https://github.com/HamzaGbada/orca/releases/tag/v0.2.1
 [0.2.0]: https://github.com/HamzaGbada/orca/releases/tag/v0.2.0

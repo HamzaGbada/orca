@@ -1,0 +1,981 @@
+# Sprint 3: Policy-Driven GC Execution
+
+Plan: internal sprint document `06-sprint-3-policy-execution.md` (not
+published). Sprint 3 is built in parts; each part is recorded here.
+Reference documentation: [docs/gc-planning.md §7](../gc-planning.md#7-deletion-policy).
+
+---
+
+## Part 1: Policy engine, S3-001 to S3-003 (2026-12-05)
+
+Orca still has **no deletion capability**. This part defines the policy
+model, its configuration and its precedence. The deletion policy is
+computed and shown, but nothing executes it yet.
+
+### Decisions (made with the user)
+
+| Topic | Decision |
+|---|---|
+| Configuration layout | Extend the v0.3.0 layout (`disk:`, `volumes:`, `gc:`) rather than the guide's top-level `storage:`/`images:`/… sections, so existing configuration files keep working. Per-type rules go under `gc:`, project rules under a new top-level `projects:` |
+| Scope | S3-001 (model), S3-002 (configuration), S3-003 (precedence). Candidate selection and the disk target are S3-006 |
+
+### Implemented
+
+| Ticket item | Where |
+|---|---|
+| S3-001 policy model: per-type rules, global minimum score, project policies | `gc.Policy` (`Types`, `MinScore`, `Projects`, `ImageRetention`), `gc.TypeRule`, `gc.ProjectPolicy` in `internal/modules/gc/policy.go` |
+| S3-002 YAML keys, defaults, validation, invalid-configuration detection | `internal/config/config.go`; `configs/example.yaml` (tested to equal the defaults; the commented `projects:` example is tested to parse) |
+| S3-002 CLI override support | `--set key=value` (repeatable, global flag): applied to the YAML document before decoding (`config.override`), so overrides pass the same validation as the file |
+| S3-003 precedence, rule resolution, inheritance | `Policy.deletionRule` in `internal/modules/gc/deletion.go`: `projects.<name>.<type>` → `gc.<type>` → `gc.min_score` → none; explicit protection is decided earlier by classification |
+| S3-003 conflict detection | `Policy.Validate` (strict + enabled, project retention while `gc.project_retention: false`, unknown protection, non-numeric scores) and `config.Parse` (`projects.X.volumes.enabled: true` with X in `volumes.protected_projects`): errors naming both keys. Label vs configuration (`com.orca.retention` vs `projects.X.retention`): the longest wins, and the reason names the ignored one |
+| Project protection (`protection: strict`) | new policy root `project-protection` on every member (`internal/modules/gc/roots.go`); dependencies are kept through the mark phase |
+| Project retention from the configuration | `projectRoot` combines the label and `projects.<name>.retention` |
+| Image retention | new policy root `image-retention` (`gc.images.retention`, last use by a container, else creation) |
+| Visibility | `Candidate.Deletion` (plan JSON: enabled, min score, the deciding key, skip reason); `orca plan` "SKIPPED by the deletion policy" section; `--details` marks skipped rows; `orca explain` "Deletion policy" lines; `PolicyRef` records the new settings, and the policy version hash covers them |
+
+### Deviations from the plan, and why
+
+- **The deletion policy never changes a class or the totals.** The guide puts
+  "policy" between candidates and the deletion set. Keeping classes
+  ("can it go?") separate from the deletion policy ("should `orca gc` delete
+  it?") keeps every Sprint 2 guarantee and test intact; S3-006 will turn
+  the policy into the actual deletion set and its totals.
+- **Deferred to S3-006, where they are used:** `disk.target` and
+  `gc.max_deletion`. A key that does nothing yet would mislead users.
+- **No `logs.enabled`:** Sprint 3 only analyses logs (S3-015), it never
+  deletes them, so the key would have no effect.
+- **No per-project build cache rule:** BuildKit records carry no labels, so
+  build cache has no project (found in Sprint 1).
+- **Image retention is off by default** (the guide's example uses 30 days),
+  so v0.3.0 plans stay identical under the default configuration. Image
+  "creation" is the build time Docker records, not the pull time.
+
+### Changed behaviour
+
+- **Volume deletion is disabled by default** (`gc.volumes.enabled: false`),
+  as the guide requires ("conservative volume deletion requiring explicit
+  policy permission"). Classes don't change: volumes stay SAFE/REVIEW and
+  are listed as skipped.
+
+### Verification
+
+- Unit tests: `go test ./internal/modules/gc/ -run 'Deletion|Strict|ImageRetention|ProjectRetentionFromConfig|PolicyValidate|PolicyVersion' -v`,
+  `go test ./internal/config/ -run 'DeletionPolicy|Overrides|ExampleProjects' -v`,
+  `go test ./internal/controller/cli/ -run 'DeletionPolicy|PassesConnectionFlags' -v`.
+- **Mutation checks**: 13 rules broken on purpose, all caught:
+
+| Mutation | Caught by |
+|---|---|
+| project `min_score` ignored | TestDeletionPrecedence |
+| project `enabled` ignored | TestDeletionPrecedence |
+| minimum score not enforced | TestDeletionPolicyNeverChangesClass |
+| `enabled: false` not enforced | TestDeletionPolicyNeverChangesClass |
+| strict protection off | TestStrictProjectProtection |
+| image retention off | TestImageRetention |
+| the longest project retention not chosen | TestProjectRetentionFromConfig |
+| strict + enabled accepted | TestPolicyValidateConflicts, TestParseDeletionPolicyRejects, TestLoadOverridesRejects |
+| project retention while disabled accepted | TestPolicyValidateConflicts, TestParseDeletionPolicyRejects |
+| volumes enabled by default | TestDeletionPrecedence, TestDeletionPolicyNeverChangesClass, TestPolicyVersionCoversDeletionRules |
+| `protected_projects` conflict accepted | TestParseDeletionPolicyRejects |
+| `--set` errors show line numbers of the merged document | TestLoadOverridesRejects |
+| `--set` into an empty section (`web:`) fails | TestLoadOverrides |
+
+- Full suite: gofmt, `go mod tidy -diff`, vet, `go test -race ./...`,
+  integration tests (10, including `TestPlanInvariants`) against Docker
+  29.2.1.
+
+**Reference host (non-root, 2026-12-05).** With the default configuration,
+the plan's classes are identical to v0.3.0 (same snapshot, same counts);
+the new SKIPPED section lists 152 volumes (8.41 GB). Then:
+
+```sh
+orca plan --json --set projects.flare.protection=strict > flare.json
+orca plan diff plan-default.json flare.json
+#   same Docker state, different policy; flare's volumes and images → PROTECTED
+orca plan --set projects.guemri.volumes.enabled=true --set gc.images.min_score=30
+#   skipped: 141 volumes (the 11 of guemri are allowed), 18 images below 30
+orca explain guemri_pgdata --set projects.guemri.volumes.enabled=true
+#   deletion enabled: yes (projects.guemri.volumes.enabled)
+orca plan --set projects.flare.protection=strict --set projects.flare.images.enabled=true
+#   orca: --set: projects.flare.images.enabled: true contradicts projects.flare.protection: strict
+```
+
+### Not done / next
+
+- S3-004/S3-005 remainder: protected-project visualization (in `orca graph`).
+- S3-006: candidate selection with the disk target (`disk.target`) and a
+  per-run cap (`gc.max_deletion`), the greedy algorithm, then the deletion
+  boundary (a separate mutating interface) before any executor.
+- A configuration error exits with status 1, like before; `--set` misuse is
+  arguably a usage error (2).
+
+---
+
+## Part 2: Candidate selection, S3-006 and the greedy algorithm (2026-12-05)
+
+Orca still has **no deletion capability**. This part computes the
+**deletion set**, what `orca gc` would delete, and shows it; nothing
+executes it yet. Guide steps 53 (S3-006) and 54 (greedy algorithm).
+Reference: [docs/gc-planning.md §8](../gc-planning.md#8-deletion-set).
+
+### Decisions (made with the user)
+
+| Topic | Decision |
+|---|---|
+| Goal | The disk target by default: free just enough to bring the disk to `disk.target`; nothing when already below it or when the disk is unknown (remote daemon). Explicit `--free <size>` and `--all` for other goals |
+| Default target | 65% (5 points below the 70% warning level, as in the guide's example) |
+
+### Implemented
+
+| Item | Where |
+|---|---|
+| Funnel: candidates → class filter (SAFE; REVIEW with `--include-review`) → deletion policy (enabled, minimum score; protection and retention already decided by classification) → goal → deletion set | `ineligible` and `Analysis.Select` in `internal/modules/gc/selection.go` |
+| Greedy algorithm (step 54): plan order (SAFE before REVIEW, then score), stop when the goal is met | `Analysis.selection` |
+| Disk target: `required = used − target × (used + available)` (df's formula) | `required`; `disk.target` in `internal/config/config.go` (must be below `disk.warning`; unset, `min(65%, warning − 5)` so existing files with a lowered warning level keep loading) |
+| Dependencies: a candidate is selected with everything that must be removed before it, which comes first; one ineligible dependent blocks it | `Analysis.unit` |
+| Shared layers freed by the selected images count toward the goal | `sharedLayers` over the selected images |
+| `gc.max_deletion`: per-set cap, shared layers included | `Analysis.selection`, `Held{Kind: "max_deletion"}` |
+| Visibility | plan file `selection`; `orca plan` DELETION SET section (goal, per type, projected disk after, why not reached, blocked/capped counts); `--details` numbers selected rows; `orca explain` "Deletion set:" line (`Analysis.SelectionStatus`) |
+| Flags | `--all`, `--free <size>`, `--include-review` on `plan`, `gc --dry-run` and `explain`; `--all` with `--free`, or an invalid size, is a usage error (exit 2) |
+
+### Bug found while testing on the reference host
+
+`--free 30GB --set gc.max_deletion=20GB` selected **25.81 GB**. The cap
+check added each unit's own sizes, but adding an image can also free layers
+it shared with images already selected. The check now computes the
+selection's total with the unit, shared layers included. Regression test:
+`TestSelectMaxDeletionCountsSharedLayers` (mutation-checked).
+
+### Deviations and limitations
+
+- **Greedy, not optimal.** The guide's v1 ("sort by priority, select until
+  target reached"); a knapsack-like selection is left for later, as the
+  guide says.
+- **The cap applies to lower bounds** when layer sizes are unknown (non-root),
+  so the real amount freed can exceed `gc.max_deletion`. Run as root for
+  exact sizes.
+- **REVIEW candidates come after all SAFE ones**, whatever their score: the
+  safest first.
+- The three-part ranking (SafetyScore / ReclaimScore / PriorityScore, step
+  55) is not done; the selection uses the Sprint 2 score.
+
+### Verification
+
+- Unit tests: `go test ./internal/modules/gc/ -run 'Select|Required' -v`,
+  `go test ./internal/config/ -run DiskTargetAndMaxDeletion -v`,
+  `go test ./internal/controller/cli/ -run 'GoalFlag|PlanShowsSelection' -v`.
+- **Mutation checks**: 11 rules broken on purpose, all caught:
+
+| Mutation | Caught by |
+|---|---|
+| greedy never stops | TestSelectGreedyStopsAtTarget, TestSelectNothingNeeded, TestSelectRemoteDaemon |
+| dependencies ignored | TestSelectDependencyUnit |
+| negative required amount | TestRequired, TestSelectNothingNeeded |
+| cap ignores shared layers (the bug above) | TestSelectMaxDeletionCountsSharedLayers |
+| cap off | TestSelectMaxDeletionCountsSharedLayers |
+| REVIEW always eligible | TestSelectIncludeReview |
+| deletion-policy skip ignored | TestSelectDependencyUnit, TestSelectNeverPicksProtectedOrSkipped |
+| remote daemon treated as measured | TestSelectRemoteDaemon |
+| target at or above warning accepted | TestParseDiskTargetAndMaxDeletion |
+| default target ignores a lowered warning | TestParseDiskTargetAndMaxDeletion |
+| `--all` with `--free` accepted | TestGoalFlagErrors |
+
+- Full suite: gofmt, `go mod tidy -diff`, vet, `go test -race ./...`,
+  integration tests against Docker 29.2.1.
+
+**Reference host (non-root, 2026-12-05): the disk is at 85.3%** (71% in
+October).
+
+| Command | Deletion set |
+|---|---|
+| `orca plan` | 86 images, 249 build cache entries + 15.92 GB shared layers: at least 45.42 GB → 69.7%. Goal (59.3 GB) **not reached**; hint: `--include-review` adds 52 |
+| `orca plan --include-review` | + 1 REVIEW image (23 GB): at least 68.72 GB → 61.8%, reached |
+| `orca plan --free 10GB` | 14 images, 29 cache entries: 10.06 GB, stops there |
+| `orca plan --free 30GB --set gc.max_deletion=20GB` | 20 GB, 150 candidates left out by the cap |
+| `orca plan --json` | 335 selected; every `remove_first` dependency comes earlier in the order (checked with a script) |
+
+### Not done / next
+
+- Step 55: the three-part ranking.
+- Step 56 (S3-007): deletion dependency graph, topological order, cycle
+  detection. The selection already orders dependents first; S3-007 makes it
+  the executor's verified order.
+- Then the deletion boundary decision (a separate mutating engine interface)
+  before any executor.
+
+## Part 3: Three-part ranking (step 55) and deletion order, S3-007 (step 56) (2026-12-22)
+
+Both steps are still read-only: they change how the deletion set is ranked
+and ordered, and nothing deletes.
+
+### Decision (made with the user)
+
+- **The score becomes the priority.** `score = reclaim score × safety score
+  / 100`, kept under the existing name `score` (plan JSON, `--details`,
+  `gc.min_score`), with both parts shown in `orca explain` and the plan
+  file. Rejected: keeping the old score beside a new priority (two ranking
+  numbers), and adding a `gc.min_safety` threshold (more configuration than
+  asked).
+
+### Implemented
+
+- **Step 55** (`gc/analyze.go`, `gc/plan.go`):
+  - `ReclaimScore` (0–100) = `100 × (w.reclaim × size + w.age × age) /
+    (w.reclaim + w.age)`, the same size and age terms as before, now
+    normalised.
+  - `SafetyScore` (0–100) = `100 / risk × max(0, 1 − w.activity ×
+    activity) × max(0, 1 − w.ambiguity × ambiguity)`. Activity and
+    ambiguity were subtracted from the score; they now lower safety, and
+    the clamp keeps it within 0–100 whatever the weights.
+  - `Score = round1(ReclaimScore × SafetyScore / 100)`, from the rounded
+    parts, so an explanation multiplies exactly.
+  - New plan fields `reclaim_score`, `safety_score` (additive: still
+    `orca.plan/v1`). `orca explain` prints
+    `Score 37.5 = reclaim 75.0 × safety 50.0 / 100` and the terms of each.
+- **Step 56, S3-007** (`gc/order.go`, new):
+  - `deletionOrder(ids)`: the deletion graph has an edge from each selected
+    candidate to every selected candidate in its `RemoveFirst`. A topological
+    order of it (Kahn's algorithm); ties go to the guide's order (build
+    cache, containers, images, volumes), then the ranking. Candidates left
+    with unordered dependents are a cycle and are returned separately.
+  - The selection now lists its candidates in that order. A cycle empties
+    the set, with a `BUG: dependency cycle between …` note and plan warning.
+  - `Plan.CheckOrder()` re-verifies a plan's deletion set, for an executor
+    reading a plan file that could have been edited by hand: each ID a
+    candidate of the plan, listed once, SAFE (or REVIEW when the set
+    includes REVIEW), allowed by the deletion policy, after each candidate
+    in its `RemoveFirst`, and all of those in the set.
+  - Wording: `--details` rows say `deletion order #n`, explain says
+    `selected: number n of N in the deletion order`.
+- Docs: `docs/gc-planning.md` §6 Scoring rewritten, §8 gains deletion
+  order and the check, §9 plan fields; `configs/example.yaml` weights
+  comment; `CHANGELOG.md`.
+
+### Deviations and limitations
+
+- The guide's ranking formula has no weights; Orca keeps `gc.weights` and
+  applies them within each part.
+- `CheckOrder` is not yet called by any command: `Select` builds sets that
+  pass it by construction (a mutation removing such a call survived, so it
+  was dropped as unreachable). Its user is step 71 (`--execute <plan>`).
+  It runs today in the unit tests and against the real host in the
+  integration test `TestPlanInvariants`.
+- A cycle cannot come out of a Docker inventory: `RemoveFirst` follows the
+  graph's use edges (a stopped container before its image and volumes, a
+  child image before its parent), which Docker never makes circular. The
+  cycle path is tested by injecting one.
+- `docs/deletion-strategy.md` (untracked, not written in this part) still
+  marks items 10, 11 and 13 as "Sprint 3".
+
+### Verification
+
+- New tests: `TestSafetyRanksEqualReclaim`, `TestSafetyStaysWithinBounds`,
+  the updated `TestScoring` (`gc/plan_test.go`); `TestDeletionOrder`,
+  `TestDeletionOrderDependencyBeatsTypeOrder`,
+  `TestDeletionOrderWaitsForEveryDependent`,
+  `TestDeletionOrderDetectsCycles`, `TestCheckOrderRejectsEditedPlans`
+  (`gc/order_test.go`); `TestExplainShowsScoreParts` (`cli/plan_test.go`);
+  `TestPlanInvariants` now checks the real host's deletion sets.
+- **Mutation checks**: 17 rules broken on purpose, all caught (one more,
+  "release a candidate before all its dependents", first survived and led
+  to `TestDeletionOrderWaitsForEveryDependent`):
+
+| Mutation | Caught by |
+|---|---|
+| safety ignores risk | TestSafetyRanksEqualReclaim, TestScoring |
+| safety ignores project activity | TestSafetyStaysWithinBounds, TestScoring |
+| activity factor not clamped at 0 | TestSafetyStaysWithinBounds |
+| score = reclaim only | TestSafetyRanksEqualReclaim, TestScoring |
+| reclaim score not normalised | TestSafetyRanksEqualReclaim, TestScoring |
+| type order reversed | TestDeletionOrder |
+| ranking tie-break reversed | TestDeletionOrder, TestSelectGreedyStopsAtTarget, TestSelectIncludeReview |
+| candidate released before all its dependents | TestDeletionOrderWaitsForEveryDependent |
+| cycles not reported | TestDeletionOrderDetectsCycles |
+| selection not reordered | TestDeletionOrder |
+| selection ignores a cycle | TestDeletionOrderDetectsCycles |
+| CheckOrder: order, missing dependent, duplicate, REVIEW, PROTECTED, policy skip (6) | TestCheckOrderRejectsEditedPlans |
+
+- Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`, integration tests against Docker 29.2.1: all pass.
+
+**Reference host (non-root, 2026-12-22): the disk is at 94.4%.**
+
+| Check | Result |
+|---|---|
+| `orca plan --json` | 404 selected, 0 order violations; types in runs build cache → containers → images; all 596 scores equal reclaim × safety / 100 (Go rounding) |
+| `orca plan` | 156 images, 13 containers, 235 build cache + 16.15 GB shared: at least 40.89 GB → 80.5%; the 86.2 GB goal not reached |
+| `orca plan --include-review` | at least 77.42 GB → 68.0%, still short |
+| `orca plan --free 10GB` | 62 build cache entries and 3 images, 10.81 GB: safety now favours build cache |
+| `orca explain <image>` | `Score 37.5 = reclaim 37.5 × safety 100.0 / 100`, its number in the deletion order |
+
+### Not done / next
+
+- The deletion boundary decision (a separate mutating engine interface,
+  usable only by an executor module, recorded in ADR 0002), needed before
+  step 57.
+- Steps 57–60: execution model, `GCOperation` state machine, pre-deletion
+  re-validation (TOCTOU).
+- Open from earlier steps: protected projects in `orca graph` (S3-005),
+  adaptive target by pressure level (S3-016), volume classes (step 65).
+
+## Part 4: The deletion boundary, ADR 0002 (2026-12-22)
+
+Approved by the user: a separate deletion contract that only the executor
+may use, recorded in an ADR, before any code that deletes. Still read-only:
+the contract has no implementation and no caller.
+
+### Implemented
+
+- `internal/extensions/remover/remover.go` (new): `Remover` with
+  `RemoveImage(ref)`, `RemoveContainer(id)`, `RemoveVolume(name)`,
+  `RemoveBuildCache(id)`. Each removes one named resource and never forces;
+  the engine's refusals come back as errors, a resource already gone as
+  `engine.ErrNotFound`. `RemoveImage` never prunes untagged parents;
+  `RemoveContainer` keeps the container's volumes.
+- A package of its own rather than `engine.Remover` (the earlier proposal):
+  an import rule on a separate package is simpler and stronger than a rule
+  on one type inside a package every module imports.
+- Tests:
+  - `TestRemoverContract` (`tests/readonly_test.go`): the four methods,
+    exactly; a new one (prune, force...) fails until reviewed.
+  - `TestOnlyExecutorUsesRemover` (`tests/architecture_test.go`): only
+    `internal/modules/executor`, `internal/bootstrap` and
+    `internal/drivers/` may import the contract, and no other package may
+    use a method with one of its names, which closes Go's structural typing
+    loophole (a look-alike interface declared in a module).
+- Docs: `docs/adr/0002-deletion-boundary.md` (new); ADR 0001 status notes
+  the amendment; `CONTRIBUTING.md` rule 5; `docs/gc-planning.md`
+  Guarantees; comments in `engine.go` and `readonly_test.go`.
+
+### Deviations and limitations
+
+- The guide's S3-024 `DockerClient` mixes listing and removing; Orca splits
+  it into the existing read-only `engine.Engine` and `remover.Remover`.
+- Moved to later steps, as recorded in the ADR: the Docker implementation
+  (with the four mutating Moby calls confined to one driver file and
+  `TestDockerDriverIsReadOnly` updated then), the fake `Remover`, and the
+  executor module.
+- The bootstrap rule (a `Remover` is created only for a deleting `orca gc`
+  run) is stated in the ADR; there is nothing to wire yet.
+
+### Verification
+
+Probes (temporary files, removed afterwards):
+
+| Probe | Result |
+|---|---|
+| `internal/modules/report`, `internal/modules/gc`, `internal/controller/cli`, `internal/config` import the contract | each caught by TestOnlyExecutorUsesRemover |
+| a look-alike `deleter` interface in `internal/modules/report` calling `RemoveImage` | caught by TestOnlyExecutorUsesRemover |
+| `internal/modules/executor`, `internal/bootstrap`, `internal/drivers/docker` import the contract | allowed (must pass) |
+| a `PruneImages` method added to `Remover` | caught by TestRemoverContract |
+| `RemoveImage` added to `engine.Engine` | caught by TestEngineContractIsReadOnly |
+
+Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+`go test -race ./...`, integration tests against Docker 29.2.1: all pass.
+
+### Next
+
+- Step 57: the transaction-like execution model, and step 58 (S3-008): the
+  `GCOperation` state machine, in the new `internal/modules/executor`.
+- Then steps 59–60 (S3-009/010): re-validation right before each removal.
+
+## Part 5: Execution model (step 57) and GCOperation, S3-008 (step 58) (2026-12-22)
+
+### Decisions (made with the user)
+
+- **Unwired, fake only.** The executor is a module tested against a fake
+  Docker; no command can run it, and `orca gc` stays a dry run. Wiring
+  comes with the Docker implementation (step 61) and `--execute` (step 71).
+- **On failure: skip dependents, go on.** An operation waiting for one that
+  did not complete is SKIPPED; independent operations continue. Ctrl-C
+  marks what has not started ABORTED. Retries: steps 74–75.
+
+### Implemented (`internal/modules/executor`, new)
+
+- `operation.go`, step 58:
+  - `Operation` (the guide's `GCOperation`): `ID` (`op-001`, in deletion
+    order), `ResourceID` (the plan's candidate ID), `ResourceType`, `Name`,
+    `Action` (`remove_image`, `remove_container`, `remove_volume`,
+    `remove_build_cache`), `DockerID`, `ExpectedSize`, `Score`, `After`
+    (the operation IDs of its `remove_first`), `Status`, `StartedAt`,
+    `CompletedAt`, `Reason`, `Error`, `Snapshot`. JSON tags for the
+    audit log to come.
+  - The eight statuses, and the state machine as a transition table:
+
+    ```text
+    PENDING    → VALIDATING | SKIPPED | ABORTED
+    VALIDATING → EXECUTING  | SKIPPED | FAILED | ABORTED
+    EXECUTING  → VERIFYING  | SKIPPED | FAILED
+    VERIFYING  → COMPLETED  | FAILED
+    COMPLETED, FAILED, SKIPPED, ABORTED: final
+    ```
+
+    An illegal transition panics: it is an executor bug, and stops it
+    before any further removal. `StartedAt` is set on leaving PENDING,
+    `CompletedAt` on reaching a final status.
+  - Status meanings: FAILED = a check or the removal went wrong; SKIPPED =
+    not removed because a check said no (a dependency did not complete, or
+    the resource was already gone); ABORTED = not removed because the run
+    was stopped.
+- `executor.go`, step 57:
+  - `Executor.Run(ctx, plan)`: refuses a plan without a deletion set, one
+    that fails `Plan.CheckOrder`, or one with a type Orca cannot remove,
+    before any call. Then, per operation in deletion order:
+    1. dependencies: every `After` operation must be COMPLETED, or SKIPPED
+       because its resource was already gone; otherwise SKIPPED;
+    2. **validate + snapshot**: `Inspector.Inspect` re-reads the resource;
+       gone → SKIPPED ("already removed by someone else"); error → FAILED;
+       else the snapshot (names, size, state, labels, time) is kept;
+    3. **execute**: one `Remover` call; `ErrNotFound` → SKIPPED (already
+       gone); error → FAILED;
+    4. **verify**: re-read; gone → COMPLETED; still there → FAILED ("still
+       present after removal").
+  - Cancellation is checked before an operation starts and again before
+    its removal call. From the removal call on, the operation finishes with
+    `context.WithoutCancel`, verification included: a removal cut off or
+    left unverified would have an unknown outcome. A second Ctrl-C still
+    ends the process (`cmd/orca` restores default signal handling).
+  - `Inspector` is the executor's read seam. Step 59 (S3-009) provides the
+    real one, which also re-checks references, protection and policy.
+
+### Deviations and limitations
+
+- `ExpectedSize` is `int64` (the guide: `uint64`), like every size in the
+  plan.
+- Step 57's "validate" checks only that the resource still exists; the
+  full re-validation (state, protection, reference count, policy, graph) is
+  S3-009/S3-010, steps 59–60.
+- Removing an image by ID fails in Docker when it has several tags
+  (Docker requires force, which the contract forbids). The image deletion
+  adapter (step 61) must untag each reference, which deletes the image
+  with the last one.
+- There is no per-operation timeout yet; a hung daemon call after Ctrl-C
+  needs a second Ctrl-C.
+
+### Verification
+
+- Tests (`executor_test.go`, a fake Docker implementing `Remover` and
+  `Inspector`, honouring the context like real API calls, recording every
+  call): `TestRunRemovesInDeletionOrder`, `TestRunIsTransactionLike` (the
+  exact call sequence: inspect, remove, inspect, then the next one),
+  `TestRunSkipsDependentsOfAFailure`, `TestRunSkipsAcrossChains`,
+  `TestRunVerifiesRemoval`, `TestRunResourceAlreadyGone`,
+  `TestRunValidationError`, `TestRunAborts`, `TestRunRefusesBadPlans`,
+  `TestStateMachine` (all 64 status pairs: legal ones work, the others
+  panic).
+- **Mutation checks**: 20 rules broken on purpose, all caught (3 were
+  first written badly, as a syntax error or a build failure, and redone):
+
+| Mutation | Caught by |
+|---|---|
+| dependencies ignored | TestRunSkipsDependentsOfAFailure, TestRunSkipsAcrossChains, +2 |
+| any skip satisfies a dependency | TestRunSkipsAcrossChains |
+| already-gone doesn't satisfy a dependency | TestRunResourceAlreadyGone |
+| no abort before an operation | TestRunAborts |
+| no abort before the removal call | TestRunAborts |
+| removal not protected from the cancel (no `WithoutCancel`) | TestRunAborts |
+| verification trusts Docker | TestRunVerifiesRemoval |
+| verification skipped | TestRunVerifiesRemoval, TestRunIsTransactionLike, TestRunAborts |
+| gone at validation / at removal is a failure (2) | TestRunResourceAlreadyGone |
+| validation error ignored | TestRunValidationError |
+| no snapshot | TestRunRemovesInDeletionOrder, TestRunAborts |
+| plan not checked | TestRunRefusesBadPlans |
+| unsupported type accepted | TestRunRefusesBadPlans |
+| image removed as a container | TestRunRemovesInDeletionOrder, TestRunIsTransactionLike |
+| `After` not filled | TestRunRemovesInDeletionOrder, +4 |
+| abort allowed after the removal call | TestStateMachine |
+| illegal transitions allowed | TestStateMachine |
+| `StartedAt` / `CompletedAt` never set (2) | TestRunRemovesInDeletionOrder |
+
+- Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`, integration tests against Docker 29.2.1: all pass.
+- `go list -deps ./cmd/orca`: the binary links neither
+  `internal/modules/executor` nor `internal/extensions/remover`, so it
+  is still read-only.
+
+### Next
+
+- Steps 59–60 (S3-009/010): the real `Inspector` over the read-only engine,
+  and re-validation right before each removal: re-collect, re-analyze, and
+  refuse if the resource's references, protection, project state or policy
+  changed since the plan; record the race.
+
+## Part 6: Re-validation before each removal, S3-009/S3-010 (steps 59–60) (2026-12-22)
+
+### Decision (made with the user)
+
+Measured on the reference host: a fresh plan takes **10 s**; a Docker list
+or events call 0.03–0.11 s; a run holds ~400 operations. Options were:
+re-plan before every removal (~67 min a run), targeted per-resource checks
+only (duplicates gc's rules, misses project activity and retention), or
+**re-plan when Docker changed**: chosen. One fresh look at the start;
+before each removal, Docker's events since the last look; a fresh look
+again only when an event could change a decision. Every gc rule is reused.
+
+### Implemented
+
+- **Engine contract** (`engine.go`): `Events(ctx, since, until)`, both on
+  the daemon's clock, and `DaemonInfo.SystemTime`. `EventHistory = 256`
+  (Docker keeps that many recent events). Docker driver: `Events` reads the
+  stream until the daemon closes it at `until` (`io.EOF`), and Info
+  parses `SystemTime`. `Events` added to the read-only Moby allowlist and
+  to `readOnlyEngine`.
+- **Inventory**: `Inventory.DaemonTime`, the daemon's clock when
+  collection started (from Info).
+- **`gc.Analysis.Recheck(candidate)`** (`gc/order.go`), the S3-009
+  decision: a candidate of the plan being executed against a fresh
+  analysis. Refused when it is no longer in Docker, no longer a candidate
+  ("kept by <root>"), recreated (creation time changed), SAFE before but
+  REVIEW now (REVIEW becoming SAFE is fine), skipped by the deletion policy
+  now, or must now be removed after something the plan doesn't hold. Orca's
+  own removals only shrink `remove_first`, so they pass.
+- **Executor**:
+  - `Planner` (a fresh look and the daemon's clock), `Checker` (`Recheck`),
+    `Events` interfaces; `New(remover, inspector, events, planner)`.
+  - Real implementations: `NewInspector(engine)` (one list call per
+    inspection: images, containers, volumes, build cache) and
+    `NewPlanner(collector, policy)` (collect, then `gc.Analyze`; an
+    inconsistent collection is "Docker kept changing", a daemon without a
+    clock an error).
+  - Validation per operation: `current()` (a fresh look at the first
+    operation; afterwards one events call, and a fresh look only after a
+    relevant event, at most 3 per operation, then the operation is SKIPPED
+    as "Docker kept changing"), then inspect (snapshot), then `Recheck`.
+  - The events window runs on the daemon's clock: `until` = Orca's clock +
+    the offset measured at the fresh look; each window starts where the
+    previous one ended; a full history (256 events) counts as a change.
+  - Harmless actions, which can't make a planned removal less safe:
+    removals (destroy, delete, untag, prune, remove: Orca's own included)
+    and actions that only observe or use a running container (health
+    checks, exec, attach, top, export, push...). Any other action, unknown
+    ones included, means a fresh look.
+  - `Operation.Race` (S3-010's race record, for the audit log): set when the
+    plan no longer covers the resource, or someone else removed it.
+
+### Deviations and limitations
+
+- S3-010 asks to "record race condition in audit log": the audit log is
+  step 72; the race is recorded on the operation (`race`, `reason`).
+- The guide's "candidate score hasn't become invalid" is covered by the
+  fresh deletion policy (`min_score`); score changes alone don't refuse.
+- A daemon restart between two checks empties its event history; only
+  events after the restart are seen.
+- Inspecting an image lists all images (~0.1 s here). A run of 400
+  operations spends about 100 s validating.
+- Still unwired: `NewPlanner` and `NewInspector` are used by the
+  integration test only.
+
+### Verification
+
+- Unit tests: `TestRecheckUnchanged`, `TestRecheckDetectsChanges` (6
+  changes), `TestRecheckAllowsSaferNow` (gc); `TestRunPlansOnceWhenDockerIsQuiet`
+  (contiguous windows, the daemon 1 h ahead), `TestRunReplansWhenDockerChanges`,
+  `TestRunWatchesOnTheDaemonClock`, `TestRunIgnoresHarmlessEvents`,
+  `TestRunFullEventHistoryCountsAsChange`, `TestRunDockerKeepsChanging`,
+  `TestRunValidationCannotLook`, `TestRunSkipsWhatThePlanNoLongerCovers`,
+  `TestInspector`, `TestPlanner` (executor); `TestCollect` checks
+  `DaemonTime` is the daemon's clock. The fake Docker now logs, for its
+  removals, the events Docker logs.
+- **Mutation checks**: 24 rules broken on purpose, all caught (3 first
+  broke the build and were redone):
+
+| Mutation | Caught by |
+|---|---|
+| daemon clock offset ignored | TestRunWatchesOnTheDaemonClock, +4 |
+| window never advances | TestRunPlansOnceWhenDockerIsQuiet |
+| window starts on Orca's clock | TestRunWatchesOnTheDaemonClock, +2 |
+| full history trusted | TestRunFullEventHistoryCountsAsChange |
+| events ignored | TestRunReplansWhenDockerChanges, +2 |
+| every event relevant / health checks relevant (2) | TestRunIgnoresHarmlessEvents, +4 |
+| still changing after the last look accepted | TestRunDockerKeepsChanging |
+| one look only | TestRunDockerKeepsChanging |
+| `Recheck` ignored | TestRunReplansWhenDockerChanges, TestRunSkipsWhatThePlanNoLongerCovers |
+| race not recorded | same |
+| inconsistent inventory / keeps changing treated as failures (2) | TestRunValidationCannotLook, TestRunDockerKeepsChanging |
+| inspector: cache in-use not recorded, container found by any ID (2) | TestInspector |
+| planner: inconsistent inventory / no daemon clock accepted (2) | TestPlanner |
+| Recheck: recreation, SAFE→REVIEW, REVIEW→SAFE refused, policy, new dependents, gone vs kept, non-candidates (7) | TestRecheckDetectsChanges, TestRecheckAllowsSaferNow |
+
+- **Reference host** (`TestExecutorReadsRealDocker`, Docker 29.2.1): the
+  daemon reports its clock; a past events window ends at `until` promptly;
+  after a plan and a fresh look with nothing changed, all **429** operations
+  re-validate (`Recheck` "") and inspect. Nothing removed.
+- Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`, integration tests: all pass. `orca` still links
+  neither the executor nor the deletion contract.
+
+### Next
+
+- Steps 61–63, 66 (S3-011 to S3-014): the Docker implementation of
+  `Remover` (image deletion by untagging each reference, stopped
+  containers, volumes, build cache by ID), with the four mutating Moby calls
+  confined to one driver file (ADR 0002), and the recovered space measured.
+
+## Part 7: Docker removal, S3-011 to S3-014 (steps 61–63, 66) (2026-12-23)
+
+### Decisions (made with the user)
+
+- **Real-Docker tests on throwaway resources.** The integration tests may
+  create and delete their own resources, all named `orca-it-<random>`, on
+  the local daemon, and nothing else.
+- **ADR 0002 amended**: build cache is pruned with `All` plus the one-record
+  ID filter (without `All` the builder prunes only dangling records), and
+  the report must list no other record.
+- **Recovered space is measured**: the change of the data root's free
+  space around each removal, and the builder's own report for build cache.
+
+### Implemented
+
+- **Contract** (`remover.go`): `RemoveImage(ctx, imageID)`, by ID only, never
+  a name (a tag can move to another image between a check and the call);
+  `RemoveBuildCache` returns the builder's reclaimed bytes.
+- **Docker implementation**, `internal/drivers/docker/remove.go`, the only
+  file calling mutating Moby methods:
+  - images: inspect by ID (it must resolve to exactly that ID); tags in one
+    repository → one `ImageRemove(ID)` (Docker removes all its tags); in
+    several → first check what would make Docker refuse (a container using
+    it, a child image), then untag the other repositories' references, each
+    only while it still names the image, then remove the ID. Any answer
+    reporting another image deleted is an error. `Force: false`,
+    `PruneChildren: false`.
+  - containers: `Force: false`, `RemoveVolumes: false`, `RemoveLinks: false`.
+  - volumes: `Force: false`.
+  - build cache: `BuildCachePrune{All: true, Filters: id=<id>}`; the report
+    must list only that ID; an empty report means not found (record gone)
+    or kept (in use).
+  - Docker's "no such object" errors become `engine.ErrNotFound`.
+- **Architecture**: `TestDockerDriverIsReadOnly` allows `ImageRemove`,
+  `ContainerRemove`, `VolumeRemove`, `BuildCachePrune` in `remove.go` only,
+  and any other mutating call nowhere.
+- **Executor**:
+  - S3-012: a container whose snapshot state is not `exited`, `created`
+    or `dead` (running, paused, restarting, removing) is SKIPPED, marked as
+    a race, and its image is kept.
+  - Freed space: `Disk` interface (`NewDisk(measurer, dataRoot)`, nil for a
+    remote daemon). `Operation.Freed` and `FreedFrom`: `builder report` for
+    build cache, `free-space change` otherwise (free bytes read right before
+    the removal call and after verification). A failed reading leaves it
+    unknown and never fails a removal that is done.
+- S3-013 (volumes need explicit permission): already holds. Volume deletion
+  is disabled by default (`gc.volumes.enabled: false`), and `Recheck`
+  re-applies the current configuration's policy before each removal, so a
+  volume is only removed when the configuration explicitly allows it, even
+  with an edited plan file.
+- Docs: ADR 0002 amendment; `CONTRIBUTING.md` rule 3; the driver's package
+  comment.
+
+### Found by measuring (not fixed)
+
+On the end-to-end test, a locally built image was expected to free 1 MiB
+(its layer) but freed 12 KB: the layer's data is shared with the build's
+cache record, which gc keeps ("shares its storage with images"), so the
+data stays until that record is removed too. The plan counts it for the
+image alone. That is a pre-existing inaccuracy of the plan's estimate for
+images built locally with BuildKit.
+
+### Deviations and limitations
+
+- S3-014's "size policy" (keeping N GB of build cache) is not done; the
+  retention (`gc.build_cache` rules, 7-day `BuildCacheRetention`) is.
+- Steps 64–65 (volume path analysis, volume classes) are not done.
+- Not provable on real Docker with a FROM-scratch build (no `RUN`): that
+  `All` is needed. The test's record is dangling once its image is gone, so
+  the mutation "build cache without All" survives. Also untestable without
+  a race or a fake Moby API: the tag re-check before untagging, and the
+  "Docker deleted another image" check.
+- Still unwired: no command runs the executor.
+
+### Verification
+
+- Unit: `TestRunMeasuresFreed`, `TestRunRemovesOnlyStoppedContainers`
+  (7 states) in the executor; `TestRepository` in the driver.
+- **Reference host, Docker 29.2.1** (throwaway resources; none left
+  afterwards):
+  - `TestRemoverOnRealDocker`: an image used by a stopped container is
+    refused with both its tags (two repositories) intact; the stopped
+    container is removed, its anonymous volume kept; the image is removed
+    by ID with both repositories' tags; the volume is removed; the build's
+    cache record is removed, the builder reports exactly 1 048 576 bytes
+    (the test file); removing any of them again is `ErrNotFound`.
+  - `TestExecutorEndToEndOnRealDocker`: the whole executor with the real
+    planner (the whole host analyzed), event watch, `Recheck`, driver,
+    inspector and disk, on a deletion set cut down to the test's resources
+    (and refused if anything else is in it): container, image and volume
+    all COMPLETED, each freed amount measured.
+- **Mutation checks**: 13 rules broken on purpose, 12 caught, 1 survives (1
+  redone: it first moved the reading without changing behaviour):
+
+| Mutation | Caught by |
+|---|---|
+| removability not checked before untagging | TestRemoverOnRealDocker (a tag was gone after the refusal) |
+| container removal takes its volumes | TestRemoverOnRealDocker |
+| container not-found not mapped | TestRemoverOnRealDocker |
+| build cache gone reported as kept | TestRemoverOnRealDocker |
+| other repositories not untagged | TestRemoverOnRealDocker |
+| digest repository parsed wrong | TestRepository |
+| running containers removed / paused counts as stopped (2) | TestRunRemovesOnlyStoppedContainers |
+| builder report ignored | TestRunMeasuresFreed |
+| freed not a difference | TestRunMeasuresFreed |
+| failed reading claimed | TestRunMeasuresFreed |
+| free space read after the removal | TestRunMeasuresFreed |
+| build cache without `All` | **survives** (see limitations) |
+
+- Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`, integration tests: all pass.
+- `orca` binary: it imports the `remover` package (an interface type, via
+  the driver's compile-time check), but `go tool nm` finds no removal
+  method and no Moby removal function in it: the linker drops them, since
+  no code path calls them.
+
+### Next
+
+- Steps 70–71 (S3-017/S3-018): `orca gc --interactive`, and
+  `--plan`/`--execute <plan>` with plan integrity checks: the first wiring
+  of the executor into a command, behind explicit confirmation.
+- Open: the shared build-cache estimate above; S3-014's size policy;
+  steps 64–65 (volume classes); S3-005 and S3-016 from earlier.
+
+## Part 8: `orca gc --plan`, `--execute`, `--interactive`, S3-017/S3-018 (steps 70–71) (2026-12-23)
+
+The first commands that delete. Released version at the time: v0.3.0 (tag);
+everything here is under `[Unreleased]` in `CHANGELOG.md`.
+
+### Decisions (made with the user)
+
+- **`--interactive`: ask all, then delete.** Each candidate of the deletion
+  set, in deletion order, `Delete? [y/N]`; nothing is deleted while
+  answering; then one `[y/N]` for everything approved and one executor run.
+  A candidate is kept without asking when something that must be removed
+  before it was kept.
+- **`--execute` confirmation: type `DELETE <size>`** (the size the plan
+  frees, as shown). Anything else, or no terminal (stdin piped or a file),
+  deletes nothing. No bypass flag until the scheduler and safety levels
+  (steps 77–78).
+- **Plan-level refusal: another daemon only.** The plan file records the
+  daemon's ID (`daemon.id`); a plan from another daemon, data root or
+  storage driver is refused, as is one without the ID (older orca). Age and
+  Docker changes are left to the per-resource re-check.
+- **`--plan` writes `gc-plan-<time>.json`** in the current directory (the
+  existing JSON plan format), never overwriting.
+
+### Implemented
+
+- **Daemon ID**: `engine.DaemonInfo.ID` (driver: `Info().ID`) →
+  `inventory.Host.ID` → `gc.DaemonRef.ID` (`daemon.id`). The inventory
+  snapshot hash is unchanged.
+- **gc**: `Analysis.RecheckDaemon(DaemonRef)` ("" or why: no ID, other
+  daemon, data root or storage driver changed; a new daemon version or
+  address is fine). `Plan.Subset(ids)`: the deletion set narrowed to the
+  approved IDs, in the plan's order, `recovered` recounted as a lower bound.
+- **Executor**: `Check(ctx, plan)`: no deletion set, `CheckOrder`, a type
+  orca can't remove, then the first fresh look and `RecheckDaemon`. `Run`
+  calls it, so a plan failing it is refused with nothing touched. A caller
+  may call it first (before the prompt); `Run` keeps that look and looks
+  again only if Docker reported a relevant change meanwhile. `Checker`
+  gained `RecheckDaemon`.
+  - Behaviour change: a failed *first* look (planner error, Docker kept
+    changing, events unreadable) now refuses the whole run instead of
+    marking every operation FAILED/SKIPPED. Later looks still fail or skip
+    one operation.
+- **Bootstrap**: `Services.NewExecutor(ctx)`, the factory of ADR 0002 rule
+  4: the executor (driver as Remover, inspector, events, planner with the
+  current policy, disk for a local daemon) is built only when a deleting
+  mode asks. The CLI sees it as `cli.Executor` (`Check`, `Run`), never the
+  Remover.
+- **CLI** (`internal/controller/cli/gc.go`):
+  - `orca gc` needs exactly one mode: `--dry-run`, `--plan`,
+    `--execute <file>`, `--interactive`. `--details` only with `--dry-run`
+    and `--plan`; goal flags not with `--execute` (the file fixes the set).
+  - `--plan`: the plan as `--dry-run` shows it, plus the file (`savePlan`,
+    `O_EXCL`, mode 0600); nothing written for an empty set.
+  - `--execute`: terminal check, read the file, `Check` (refusal before any
+    prompt), the list in deletion order, the typed phrase, `Run`.
+  - `--interactive`: terminal check, plan, the cards (type, name, size,
+    score, reason), final confirmation, `Run` on the subset.
+  - Report: one line per operation (status, type, name, freed or reason or
+    error) and a total; `--json` writes the operations. Exit 1 if any
+    removal failed, 130 when interrupted (the report is still written).
+  - Prompts go to stderr; `ask` returns at Ctrl-C even while waiting for a
+    line. `Run` takes stdin, read only for confirmations.
+- Readonly allowlist: `cli/gc.go os.OpenFile` (the plan file).
+- Docs: README (status, commands, examples, Safety), `docs/gc-planning.md`
+  §11 "Executing a plan" (and the guarantees), `docs/install.md`,
+  `docs/remote.md`, `CONTRIBUTING.md` rule 4, ADR 0002 implementation note,
+  `CHANGELOG.md` [Unreleased] (Added, Changed, compare link to v0.3.0).
+
+### Deviations and limitations
+
+- The guide's plan file is YAML (`gc-plan-<date>.yaml`); it is the existing
+  JSON format (`orca.plan/v1`, additive `daemon.id`), readable by
+  `orca plan diff`.
+- No audit log yet (step 72, S3-019): the operations are only printed
+  (`--json` for a record). Post-execution report (step 73) is minimal.
+- Terminal detection is "stdin is a character device" (no new dependency):
+  `< /dev/null` counts as a terminal, but then reads nothing, so it cancels.
+- Not run on the reference host: `--execute` of a plan of the real host,
+  even answered with a wrong phrase (blocked by the session's safety check
+  as a deletion command on real resources). Covered instead by the CLI unit
+  tests (fake executor and terminal) and the real-Docker end-to-end test
+  through the same wiring (`bootstrap.Connect` → `NewExecutor`).
+- `docs/deletion-strategy.md` (untracked, the user's) still describes these
+  modes as planned.
+
+### Verification
+
+- Unit: `TestRecheckDaemon`, `TestSubset` (gc); `TestCheckRefusesAnotherDaemon`,
+  `TestCheckKeepsItsLook`, rewritten `TestRunDockerKeepsChanging` and
+  `TestRunValidationCannotLook` (first look vs later look) (executor);
+  `TestGCModes`, `TestGCDeletesOnlyFromATerminal`, `TestGCExecute`,
+  `TestGCExecuteNeedsTheExactPhrase`, `TestGCExecuteRefusals`,
+  `TestGCExecuteReportsFailures`, `TestGCExecuteInterrupted`,
+  `TestInteractive`, `TestAskReturnsOnInterrupt`, `TestSavePlan` (CLI);
+  daemon ID asserted in `TestCollect`. `TestGCRequiresDryRun` removed
+  (replaced by `TestGCModes`).
+- **Reference host, Docker 29.2.1**: `TestExecutorEndToEndOnRealDocker` now
+  goes through `bootstrap.Connect` with its own configuration (never the
+  user's: `XDG_CONFIG_HOME` is a temp dir) and `NewExecutor`: a copy of the
+  plan with another daemon ID is refused by `Check` and the image is still
+  there; then container, image and volume COMPLETED, freed measured. No
+  `orca-it-*` resource left. `orca gc --plan` on the real host (read-only):
+  file written, mode 600, 404 candidates, `daemon.id` set.
+- **Mutation checks**: 20 rules broken on purpose, 18 caught at first, 2
+  survived. One was a real gap (an interrupted run exiting 0), now caught
+  by `TestGCExecuteInterrupted`. The other was an equivalent mutant
+  ("`Check` looks again"): the `if` it removed was unnecessary, so the code
+  now has no `if`. Now 19 of 19 caught:
+
+| Mutation | Caught by |
+|---|---|
+| execute / interactive without a terminal (2) | TestGCDeletesOnlyFromATerminal |
+| confirmation phrase loosened | TestGCExecuteNeedsTheExactPhrase |
+| no `Check` before the prompt | TestGCExecute, TestGCExecuteRefusals |
+| dependents of a kept candidate asked | TestInteractive |
+| final confirmation ignored | TestInteractive |
+| failed removals exit 0 | TestGCExecuteReportsFailures |
+| interrupted run exits 0 | TestGCExecuteInterrupted (added) |
+| goal flags allowed with `--execute` | TestGCModes |
+| plan file overwritten / world-readable (2) | TestSavePlan |
+| `ask` ignores Ctrl-C | TestAskReturnsOnInterrupt |
+| daemon ID not compared / missing ID accepted / data root not compared (3) | TestRecheckDaemon |
+| executor skips the daemon check | TestCheckRefusesAnotherDaemon |
+| `Run` ignores `Check` | TestRunRefusesBadPlans |
+| subset in argument order / keeps the exact flag (2) | TestSubset |
+
+- Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`, integration tests: all pass.
+- `orca` binary: it now contains the removal code (12 symbols), reachable
+  only from `orca gc --interactive` and `--execute`.
+
+### Next
+
+- Step 72 (S3-019): the JSON audit log under `/var/lib/orca/history/`
+  (configurable), now that deletions happen: every operation, its snapshot,
+  race flag and freed bytes.
+- Step 73: the post-execution GC report.
+- Open: the shared build-cache estimate (Part 7); S3-014's size policy;
+  steps 64–65; S3-005, S3-015, S3-016.
+
+## Part 9: Audit log, S3-019 (step 72) (2026-12-23)
+
+Released version at the time: v0.3.0 (tag); under `[Unreleased]`.
+
+### Decisions (made with the user)
+
+- **Location**: `/var/lib/orca/history` as root, else
+  `$XDG_STATE_HOME/orca/history` (`~/.local/state/orca/history`);
+  `history.dir` in the configuration (and `--set`) overrides it.
+- **Format**: one `gc-run-<time>.jsonl` per deleting run: a run record, a
+  start record right before each removal call, an operation record when
+  each operation ends, an end record; each line synced to disk as written
+  (for crash recovery, step 76).
+- **No log, no deletion**: if the log can't be created (or its first record
+  written), nothing is deleted; if a write fails during the run, the run
+  stops: no removal call without its start record, the rest ABORTED, exit 1.
+
+### Implemented
+
+- **Contract** `internal/extensions/journal`: `Store.Create(name)` (never an
+  existing journal), `Journal.Append(record)` (one JSON line, synced before
+  it returns), `Path`, `Close`. Records are `any`, so the storage knows
+  nothing of the executor's types.
+- **Driver** `internal/drivers/jsonl`: `Dir` creates the directory (0700)
+  and one file per journal (`O_EXCL`, 0600); `Append` writes and `Sync`s.
+  Readonly allowlist: its `os.MkdirAll` and `os.OpenFile`.
+- **Config**: `history.dir` (absolute; `~/` expanded; relative refused),
+  `config.DefaultHistoryDir(root)`.
+- **Executor** (`audit.go`): `Origin` (orca version, mode, plan file);
+  `New(…, journal.Store, Origin)`; `Run` creates the log after `Check` and
+  before the first operation, writes the run record, a start record right
+  before each removal call, an operation record for every operation (the
+  guide's fields: timestamp, operation, resource, size, score, reason,
+  status, recovered; plus id, type, name, recovered_from, why, race, error,
+  snapshot), and the end record (counts, measured recovered bytes).
+  A failed write is kept (`logErr`): nothing more is written, the next
+  operations are ABORTED ("the audit log could not be written: …"), and
+  `Run` returns the operations with the error. `Log()` gives the path.
+- **Bootstrap**: `NewExecutor(ctx, Origin)` with `jsonl.Dir(history dir)`.
+- **CLI**: `Origin` from each mode (`--execute`: the plan file's absolute
+  path); after the report, `Audit log: <path>` on stderr; an audit failure
+  after operations ran prints the report and fails (exit 1).
+- Docs: `docs/gc-planning.md` §11 "Audit log", README (configuration,
+  Safety), `configs/example.yaml` (commented `history:`), `CONTRIBUTING.md`
+  rule 4, `CHANGELOG.md`.
+
+### Deviations and limitations
+
+- `status` uses the operation states (`COMPLETED`, `SKIPPED`, `FAILED`,
+  `ABORTED`), not the guide's `success`, so the log matches `--json` and
+  the state machine.
+- Refused or cancelled runs write no log (nothing was attempted).
+- No rotation or retention of old logs, and no command to read them yet.
+- That records are synced can't be shown by a test without crashing the
+  machine: the mutation "records not synced" survives.
+
+### Verification
+
+- Unit: `TestDir` (jsonl: lines, modes 0700/0600, never reused, not under a
+  file); `TestParseHistoryDir`, `TestDefaultHistoryDir` (config);
+  `TestRunWritesTheAuditLog` (record sequence, fields, start record right
+  before each removal call, no start for a skipped operation),
+  `TestRunNoAuditLogNoDeletion`, `TestRunStopsWhenTheAuditLogFails` (before
+  a call, after a removal) (executor); `TestGCExecuteAuditLogFails`, origin
+  and path checks in `TestGCExecute` and `TestInteractive` (CLI).
+  `TestRunIsTransactionLike` now ignores the audit lines in the call list.
+- **Reference host, Docker 29.2.1**: `TestExecutorEndToEndOnRealDocker`
+  (through `bootstrap.Connect`, `XDG_STATE_HOME` a temp dir): a refused plan
+  starts no log; the real run's log is in `<state>/orca/history`, mode 0600,
+  8 records (run, 3 start, 3 operation, end), every operation COMPLETED
+  with its recovered bytes. Nothing written to the user's own history, no
+  `orca-it-*` resource left.
+- **Mutation checks**: 21 rules broken on purpose, 20 caught (1 redone: it
+  first broke the build); the survivor is "records not synced" (above).
+
+| Mutation | Caught by |
+|---|---|
+| header write failure ignored | TestRunNoAuditLogNoDeletion |
+| removal made after a failed start record | TestRunStopsWhenTheAuditLogFails |
+| no start record | TestRunWritesTheAuditLog, TestRunStopsWhenTheAuditLogFails |
+| run goes on after a failed write | TestRunStopsWhenTheAuditLogFails |
+| a later write clears the failure | TestRunStopsWhenTheAuditLogFails |
+| log failure not returned | TestRunStopsWhenTheAuditLogFails |
+| no operation records / no end record (2) | TestRunWritesTheAuditLog |
+| reasons not recorded / end counts wrong (2) | TestRunWritesTheAuditLog |
+| report printed for a run that never started | TestGCExecuteAuditLogFails |
+| audit failure exits 0 | TestGCExecuteAuditLogFails |
+| audit log path not shown | TestGCExecute, TestGCExecuteAuditLogFails |
+| plan file recorded without its directory | TestGCExecute |
+| journal reused / dir or file world-readable (3) | TestDir |
+| records not synced | **survives** |
+| relative `history.dir` accepted | TestParseHistoryDir |
+| root and user locations swapped | TestExecutorEndToEndOnRealDocker |
+
+- Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`, integration tests: all pass.
+
+### Next
+
+- Step 73: the post-execution GC report (before/after disk, deleted and
+  recovered by type, failed, skipped, protected).
+- Then S3-020 (continue/abort-on-error policy) and step 75 (retries).
+- Open: the shared build-cache estimate (Part 7); S3-014's size policy;
+  steps 64–65; S3-005, S3-015, S3-016.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
+	"github.com/HamzaGbada/orca/internal/extensions/journal"
 	"github.com/HamzaGbada/orca/internal/extensions/remover"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 )
@@ -61,7 +62,14 @@ type Executor struct {
 	events  Events
 	planner Planner
 	disk    Disk // nil: freed space not measured (a remote daemon)
+	store   journal.Store
+	origin  Origin
 	now     func() time.Time
+
+	// The run's audit log, and the first error writing it.
+	runID  string
+	log    journal.Journal
+	logErr error
 
 	// The current fresh look at Docker, and the window of events already
 	// known not to change it: everything up to since, on the daemon's
@@ -72,10 +80,19 @@ type Executor struct {
 }
 
 // New returns an executor that removes through r, reads resources through
-// i, watches changes through ev, re-plans through p and measures freed
-// space through d (nil: not measured).
-func New(r remover.Remover, i Inspector, ev Events, p Planner, d Disk) *Executor {
-	return &Executor{remover: r, inspect: i, events: ev, planner: p, disk: d, now: time.Now}
+// i, watches changes through ev, re-plans through p, measures freed space
+// through d (nil: not measured) and keeps the run's audit log in s; o says
+// what started the run.
+func New(r remover.Remover, i Inspector, ev Events, p Planner, d Disk, s journal.Store, o Origin) *Executor {
+	return &Executor{remover: r, inspect: i, events: ev, planner: p, disk: d, store: s, origin: o, now: time.Now}
+}
+
+// Log locates the audit log of the run, once Run has started it.
+func (e *Executor) Log() string {
+	if e.log == nil {
+		return ""
+	}
+	return e.log.Path()
 }
 
 // maxPlans bounds the fresh looks taken for one operation while Docker
@@ -126,7 +143,11 @@ func (e *Executor) Check(ctx context.Context, p gc.Plan) error {
 //     (S3-009, S3-010): the one Check took, and a new one whenever Docker
 //     reports an event that could change a decision. An operation the
 //     plan no longer covers is SKIPPED, marked as a race;
-//   - once ctx is cancelled, operations not yet removing are ABORTED.
+//   - once ctx is cancelled, operations not yet removing are ABORTED;
+//   - every step is written to the audit log (audit.go) as it happens. If
+//     the log can't be created, nothing is touched; if a write fails, the
+//     run stops as if cancelled, and Run returns the error with the
+//     operations.
 //
 // It returns every operation in its final status.
 func (e *Executor) Run(ctx context.Context, p gc.Plan) ([]Operation, error) {
@@ -141,20 +162,45 @@ func (e *Executor) Run(ctx context.Context, p gc.Plan) ([]Operation, error) {
 	for _, c := range p.Candidates {
 		cands[c.ID] = c
 	}
+
+	// No audit log, no deletion.
+	e.runID = "gc-run-" + e.now().Format("2006-01-02-150405.000")
+	if e.log, err = e.store.Create(e.runID + ".jsonl"); err != nil {
+		return nil, fmt.Errorf("audit log: %w: nothing was deleted", err)
+	}
+	e.writeRun(p, len(ops))
+	if e.logErr != nil {
+		e.log.Close()
+		return nil, fmt.Errorf("audit log %s: %w: nothing was deleted", e.log.Path(), e.logErr)
+	}
+
 	byID := make(map[string]*Operation, len(ops))
 	for _, op := range ops {
 		byID[op.ID] = op
 		e.run(ctx, op, cands[op.ResourceID], byID)
+		e.writeOperation(op, cands[op.ResourceID])
+	}
+	e.writeEnd(ops)
+	if err := e.log.Close(); err != nil && e.logErr == nil {
+		e.logErr = err
 	}
 	out := make([]Operation, len(ops))
 	for i, op := range ops {
 		out[i] = *op
 	}
+	if e.logErr != nil {
+		return out, fmt.Errorf("audit log %s: %w: the run was stopped", e.log.Path(), e.logErr)
+	}
 	return out, nil
 }
 
 func (e *Executor) run(ctx context.Context, op *Operation, c gc.Candidate, byID map[string]*Operation) {
-	if ctx.Err() != nil {
+	switch {
+	case e.logErr != nil:
+		op.Reason = e.logFailed()
+		op.to(Aborted, e.now())
+		return
+	case ctx.Err() != nil:
 		op.Reason = "the run was stopped"
 		op.to(Aborted, e.now())
 		return
@@ -205,6 +251,12 @@ func (e *Executor) run(ctx context.Context, op *Operation, c gc.Candidate, byID 
 	}
 	if ctx.Err() != nil {
 		op.Reason = "the run was stopped"
+		op.to(Aborted, e.now())
+		return
+	}
+	e.writeStart(op) // the trace of the call, before it is made
+	if e.logErr != nil {
+		op.Reason = e.logFailed()
 		op.to(Aborted, e.now())
 		return
 	}

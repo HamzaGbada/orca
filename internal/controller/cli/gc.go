@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/HamzaGbada/orca/internal/modules/executor"
@@ -104,7 +105,11 @@ func runExecute(ctx context.Context, e *env, path string) error {
 		fmt.Fprintln(e.stderr, "The plan's deletion set is empty: nothing to delete.")
 		return nil
 	}
-	ex, err := e.svc.NewExecutor(ctx)
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	ex, err := e.svc.NewExecutor(ctx, executor.Origin{Version: Version, Mode: "execute", PlanFile: abs})
 	if err != nil {
 		return err
 	}
@@ -193,7 +198,7 @@ func interactive(ctx context.Context, e *env, p gc.Plan) error {
 		fmt.Fprintln(w, "Cancelled: nothing was deleted.")
 		return nil
 	}
-	ex, err := e.svc.NewExecutor(ctx)
+	ex, err := e.svc.NewExecutor(ctx, executor.Origin{Version: Version, Mode: "interactive"})
 	if err != nil {
 		return err
 	}
@@ -257,12 +262,13 @@ func writeDeletionList(w io.Writer, p gc.Plan) {
 	fmt.Fprintf(w, "  %d to delete, freeing %s.\n", len(p.Selection.Candidates), atLeast(p.Selection.Recovered, p.Selection.RecoveredExact))
 }
 
-// runDeletion runs the executor and reports every operation. A failed
-// removal makes the command fail; an interrupted run exits as interrupted.
+// runDeletion runs the executor and reports every operation and where the
+// audit log is. A failed removal or audit log makes the command fail; an
+// interrupted run exits as interrupted.
 func runDeletion(ctx context.Context, e *env, ex Executor, p gc.Plan) error {
-	ops, err := ex.Run(ctx, p)
-	if err != nil {
-		return err
+	ops, runErr := ex.Run(ctx, p)
+	if ops == nil {
+		return runErr
 	}
 	if e.json {
 		if err := writeJSON(e.stdout, ops); err != nil {
@@ -270,6 +276,10 @@ func runDeletion(ctx context.Context, e *env, ex Executor, p gc.Plan) error {
 		}
 	} else {
 		writeOperations(e.stdout, ops)
+	}
+	fmt.Fprintf(e.stderr, "Audit log: %s\n", ex.Log())
+	if runErr != nil {
+		return runErr
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
