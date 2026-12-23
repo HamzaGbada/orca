@@ -13,8 +13,21 @@ change CLI output and JSON fields.
   root's used and free space before and after the run (local daemon), what
   was deleted and recovered by type, the total, and the failed, skipped,
   aborted and protected counts, then only the operations that did not
-  complete, with their reason or error. The audit log's `end` record holds
-  the same report (its v0.4.0 fields are unchanged).
+  complete, with their reason or error. It starts with the result:
+  `SUCCESS`, `PARTIAL SUCCESS` or `FAILED` (`outcome`). The audit log's
+  `end` record holds the same report (its v0.4.0 fields are unchanged).
+- **Error policy** `gc.on_error`: after a failed removal, `continue` (the
+  default, as in v0.4.0: only what must wait for it is skipped) or `abort`
+  (nothing more starts; the rest is ABORTED). Nothing is rolled back; a
+  race (SKIPPED) never stops a run. Recorded in the audit log's run record.
+- **Retries** `gc.retry` (`attempts`: 3 in all by default, `backoff`: 2s,
+  doubled each time): a removal that fails transiently (Docker answering
+  503, a refused, timed-out or dropped connection, "device or resource
+  busy") is tried again, validated again first: a resource that changed
+  during the wait is skipped. Other errors fail at once. A resource gone
+  after a failed attempt is COMPLETED ("gone after a failed attempt").
+  The audit log gains `retry` records, `attempt` in `start` records, and
+  `attempts`/`failed_attempts` in `operation` records.
 
 ### Changed
 
@@ -23,6 +36,9 @@ change CLI output and JSON fields.
   operations.
 - The per-operation table after a run is replaced by the GC report; every
   operation is still in `--json` and the audit log.
+- A removal that fails transiently is no longer FAILED at once: it is
+  retried (see Retries). `--set gc.retry.attempts=1` keeps v0.4.0's
+  behaviour.
 
 ## [0.4.0] - 2026-12-23
 

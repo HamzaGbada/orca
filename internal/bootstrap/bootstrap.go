@@ -69,7 +69,7 @@ func Connect(ctx context.Context, opts cli.Options) (*cli.Services, error) {
 				history = config.DefaultHistoryDir(os.Geteuid() == 0)
 			}
 			return executor.New(dc, executor.NewInspector(dc), dc, executor.NewPlanner(collector, cfg.GC), disk,
-				jsonl.Dir(history), o), nil
+				jsonl.Dir(history), o, cfg.Failures), nil
 		},
 	}, nil
 }

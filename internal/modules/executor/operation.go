@@ -30,10 +30,12 @@ const (
 // call is made, an operation can no longer be aborted: it ends COMPLETED,
 // FAILED, or SKIPPED if the resource was already gone.
 var transitions = map[Status][]Status{
-	Pending:    {Validating, Skipped, Aborted},
-	Validating: {Executing, Skipped, Failed, Aborted},
+	Pending: {Validating, Skipped, Aborted},
+	// To Verifying: the resource is gone after a failed attempt.
+	Validating: {Executing, Verifying, Skipped, Failed, Aborted},
 	Executing:  {Verifying, Skipped, Failed},
-	Verifying:  {Completed, Failed},
+	// To Validating: a retry after a transient failure.
+	Verifying: {Completed, Validating, Failed},
 }
 
 // Final reports whether no transition leaves s.
@@ -59,7 +61,12 @@ type Operation struct {
 	Status      Status     `json:"status"`
 	StartedAt   time.Time  `json:"started_at,omitzero"`
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
-	// Reason says why it was skipped or aborted; Error what went wrong.
+	// Attempts counts the removal calls made; FailedAttempts holds the
+	// errors of the transient failures that led to a retry (or ended it).
+	Attempts       int      `json:"attempts,omitempty"`
+	FailedAttempts []string `json:"failed_attempts,omitempty"`
+	// Reason says why it was skipped or aborted, or notes a completed one
+	// found gone after a failed attempt; Error what went wrong.
 	Reason string `json:"reason,omitempty"`
 	// Race is set when Docker changed under the plan: the resource was
 	// removed by someone else, or the plan no longer covers it (S3-010).

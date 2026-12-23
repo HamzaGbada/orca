@@ -17,7 +17,7 @@ import "context"
 // never forces: the engine's own refusal (a resource in use, an image with
 // dependent children) is returned as an error, never overridden. A
 // resource that no longer exists is reported as engine.ErrNotFound
-// (wrapped).
+// (wrapped), a failure that may pass by itself as engine.ErrTransient.
 //
 // Adding a method is a reviewed decision: TestRemoverContract lists them.
 type Remover interface {

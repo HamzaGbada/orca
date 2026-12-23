@@ -362,10 +362,29 @@ Both deleting modes:
   something removed first that the plan doesn't hold is SKIPPED as a race.
   So is a container that is not stopped (`exited`, `created`, `dead`).
 - **Remove one resource per call, unforced**, in deletion order, and verify
-  it is gone. If a removal fails, what must wait for it is skipped and the
-  rest goes on. Ctrl-C stops before the next removal; the one in progress
-  finishes and is verified.
-- **End with the GC report**: the data root's used and free space before
+  it is gone. Nothing is ever rolled back: a Docker deletion can't be
+  undone. If a removal (or its validation or verification) FAILS,
+  `gc.on_error` decides: `continue` (default) skips only what must wait for
+  it and goes on; `abort` starts nothing more, and the rest is ABORTED. A
+  race (SKIPPED) never stops a run. Ctrl-C stops before the next removal;
+  the one in progress finishes and is verified.
+- **Retry transient failures**: a removal call that fails in a way that can
+  pass by itself (the daemon answering 503, a refused or timed-out
+  connection, one dropped mid-request, "device or resource busy") is tried
+  again, up to `gc.retry.attempts` in all (default 3), after waiting
+  `gc.retry.backoff` (default 2s), then twice as long each time. Each retry
+  is validated again first, exactly like the first attempt: a resource that
+  changed during the wait is SKIPPED as a race. Every other error (in use,
+  conflict, permission denied, socket missing, invalid request, other
+  daemon errors) fails at once. If the resource is gone after a failed
+  attempt, the call took effect: COMPLETED, noted "gone after a failed
+  attempt", with the space freed since before the first attempt (unknown
+  for build cache). Ctrl-C during a wait ends the operation as FAILED with
+  its last error. The last failure reads "(after N attempts)".
+- **End with the GC report**: the result (`SUCCESS`: nothing failed or
+  aborted, skips included; `PARTIAL SUCCESS`: some removed, some failed or
+  aborted; `FAILED`: nothing removed, something failed or aborted), the data
+  root's used and free space before
   and after the run (local daemon only), what was deleted and recovered by
   type (images, containers, build cache, volumes), the total, and the
   failed, skipped, aborted and protected counts; then the operations that
@@ -386,10 +405,11 @@ each line synced to disk before the run goes on:
 
 | `record` | When | Fields |
 |---|---|---|
-| `run` | before the first operation | `run_id`, `timestamp`, `orca_version`, `mode` (`execute`, `interactive`), `plan_file`, `plan` (`generated_at`, `snapshot`, `policy_version`, `daemon`, `goal`), `operations` |
-| `start` | right before a removal call | `timestamp`, `id`, `operation`, `resource`, `name` |
-| `operation` | when an operation ends, whatever its status | `timestamp`, `id`, `operation` (`remove_image`…), `type`, `resource` (the Docker ID), `name`, `size` (the plan's estimate), `score`, `reason` (why the plan chose it), `status`, `recovered`, `recovered_from`, `why` (skipped or aborted), `race`, `error`, `snapshot` |
-| `end` | after the last operation | `timestamp` and the GC report: `started_at`, `ended_at`, `before` and `after` (`used`, `free`; absent when not measured), `deleted` and `recovered_by_type` (by type), `recovered` (measured bytes), `unmeasured`, `completed`, `skipped`, `failed`, `aborted`, `protected` |
+| `run` | before the first operation | `run_id`, `timestamp`, `orca_version`, `mode` (`execute`, `interactive`), `plan_file`, `on_error`, `retry` (`attempts`, `backoff`), `plan` (`generated_at`, `snapshot`, `policy_version`, `daemon`, `goal`), `operations` |
+| `start` | right before each removal call | `timestamp`, `id`, `operation`, `resource`, `name`, `attempt` |
+| `retry` | after a transient failure, before the wait | `timestamp`, `id`, `attempt` (the one that failed), `error`, `wait` |
+| `operation` | when an operation ends, whatever its status | `timestamp`, `id`, `operation` (`remove_image`…), `type`, `resource` (the Docker ID), `name`, `size` (the plan's estimate), `score`, `reason` (why the plan chose it), `status`, `recovered`, `recovered_from`, `why` (skipped or aborted, or "gone after a failed attempt"), `race`, `error`, `attempts`, `failed_attempts`, `snapshot` |
+| `end` | after the last operation | `timestamp` and the GC report: `outcome`, `started_at`, `ended_at`, `before` and `after` (`used`, `free`; absent when not measured), `deleted` and `recovered_by_type` (by type), `recovered` (measured bytes), `unmeasured`, `completed`, `skipped`, `failed`, `aborted`, `protected` |
 
 A `start` without its `operation` record means the run stopped during that
 removal call (a crash); a missing `end`, that it stopped before the end.

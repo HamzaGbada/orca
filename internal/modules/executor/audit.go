@@ -25,8 +25,10 @@ type runRecord struct {
 	RunID     string    `json:"run_id"`
 	Timestamp time.Time `json:"timestamp"`
 	Origin
-	Plan       planRecord `json:"plan"`
-	Operations int        `json:"operations"`
+	OnError    ErrorPolicy `json:"on_error"`
+	Retry      retryRecord `json:"retry"`
+	Plan       planRecord  `json:"plan"`
+	Operations int         `json:"operations"`
 }
 
 type planRecord struct {
@@ -37,6 +39,19 @@ type planRecord struct {
 	Goal          string       `json:"goal"`
 }
 
+// retryRecord is the run's retry policy; in a "retry" record, one retry
+// to come.
+type retryRecord struct {
+	Record    string    `json:"record,omitempty"` // "retry"
+	Timestamp time.Time `json:"timestamp,omitzero"`
+	ID        string    `json:"id,omitempty"`
+	Attempts  int       `json:"attempts,omitempty"` // the policy's maximum
+	Backoff   string    `json:"backoff,omitempty"`  // the policy's first wait
+	Attempt   int       `json:"attempt,omitempty"`  // the attempt that failed
+	Error     string    `json:"error,omitempty"`
+	Wait      string    `json:"wait,omitempty"` // before the next attempt
+}
+
 type startRecord struct {
 	Record    string    `json:"record"` // "start"
 	Timestamp time.Time `json:"timestamp"`
@@ -44,6 +59,7 @@ type startRecord struct {
 	Operation string    `json:"operation"`
 	Resource  string    `json:"resource"`
 	Name      string    `json:"name"`
+	Attempt   int       `json:"attempt"`
 }
 
 // operationRecord has the guide's fields (timestamp, operation, resource,
@@ -59,14 +75,17 @@ type operationRecord struct {
 	Size      int64     `json:"size"` // the plan's reclaimable size
 	Score     float64   `json:"score"`
 	// Reason is why the plan chose to delete it.
-	Reason        []string  `json:"reason"`
-	Status        Status    `json:"status"`
-	Recovered     *int64    `json:"recovered,omitempty"`
-	RecoveredFrom string    `json:"recovered_from,omitempty"`
-	Why           string    `json:"why,omitempty"` // why it was skipped or aborted
-	Race          bool      `json:"race,omitempty"`
-	Error         string    `json:"error,omitempty"`
-	Snapshot      *Snapshot `json:"snapshot,omitempty"`
+	Reason        []string `json:"reason"`
+	Status        Status   `json:"status"`
+	Recovered     *int64   `json:"recovered,omitempty"`
+	RecoveredFrom string   `json:"recovered_from,omitempty"`
+	Why           string   `json:"why,omitempty"` // why it was skipped or aborted
+	Race          bool     `json:"race,omitempty"`
+	Error         string   `json:"error,omitempty"`
+	Attempts      int      `json:"attempts,omitempty"`
+	// FailedAttempts are the transient errors before the outcome.
+	FailedAttempts []string  `json:"failed_attempts,omitempty"`
+	Snapshot       *Snapshot `json:"snapshot,omitempty"`
 }
 
 // endRecord holds the run's report (Report): its completed, skipped,
@@ -93,18 +112,24 @@ func (e *Executor) logFailed() string {
 func (e *Executor) writeRun(p gc.Plan, ops int) {
 	now := e.now()
 	e.write(runRecord{Record: "run", RunID: e.runID, Timestamp: now, Origin: e.origin, Operations: ops,
+		OnError: e.policy.OnError, Retry: retryRecord{Attempts: e.policy.Retry.Attempts, Backoff: e.policy.Retry.Backoff.String()},
 		Plan: planRecord{GeneratedAt: p.GeneratedAt, Snapshot: p.Inventory.Snapshot, PolicyVersion: p.Policy.Version,
 			Daemon: p.Daemon, Goal: p.Selection.Goal}})
 }
 
-func (e *Executor) writeStart(op *Operation) {
-	e.write(startRecord{Record: "start", Timestamp: e.now(), ID: op.ID, Operation: op.Action, Resource: op.DockerID, Name: op.Name})
+func (e *Executor) writeStart(op *Operation, attempt int) {
+	e.write(startRecord{Record: "start", Timestamp: e.now(), ID: op.ID, Operation: op.Action, Resource: op.DockerID, Name: op.Name, Attempt: attempt})
+}
+
+func (e *Executor) writeRetry(op *Operation, attempt int, err error, wait time.Duration) {
+	e.write(retryRecord{Record: "retry", Timestamp: e.now(), ID: op.ID, Attempt: attempt, Error: err.Error(), Wait: wait.String()})
 }
 
 func (e *Executor) writeOperation(op *Operation, c gc.Candidate) {
 	e.write(operationRecord{Record: "operation", Timestamp: e.now(), ID: op.ID, Operation: op.Action, Type: op.ResourceType,
 		Resource: op.DockerID, Name: op.Name, Size: op.ExpectedSize, Score: op.Score, Reason: c.Reasons, Status: op.Status,
-		Recovered: op.Freed, RecoveredFrom: op.FreedFrom, Why: op.Reason, Race: op.Race, Error: op.Error, Snapshot: op.Snapshot})
+		Recovered: op.Freed, RecoveredFrom: op.FreedFrom, Why: op.Reason, Race: op.Race, Error: op.Error,
+		Attempts: op.Attempts, FailedAttempts: op.FailedAttempts, Snapshot: op.Snapshot})
 }
 
 func (e *Executor) writeEnd() {

@@ -65,6 +65,16 @@ gc:
   # Explicit protection (labels, volume rules, strict projects) beats all.
   # min_score: 50                  # global minimum score (default: none)
   max_deletion: 0                  # cap on what one deletion set may free, e.g. 50GB; 0 = no cap
+  # What orca gc --execute/--interactive does after a failed removal (never a
+  # rollback: Docker deletions can't be undone): continue with the rest
+  # (what must wait for it is skipped), or abort (the rest is not started).
+  on_error: continue
+  # A removal that fails in a way that can pass by itself (Docker unreachable
+  # or timing out, a mount still busy) is tried again, after a new check:
+  # attempts in all (1 = no retry), waiting backoff, then twice as long each time.
+  retry:
+    attempts: 3                    # 1 to 10
+    backoff: 2s                    # up to 1m
   images:
     enabled: true
     retention: 0                   # keep images created or last used within this window (a policy root)

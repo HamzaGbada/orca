@@ -22,6 +22,9 @@ type fakeDocker struct {
 	refuse     map[string]error    // removal fails with this error
 	stays      map[string]bool     // removal "succeeds" but the resource stays
 	vanish     map[string]bool     // gone just before removal: ErrNotFound
+	flaky      map[string][]error  // the next removal calls fail with these, in turn
+	tookEffect map[string]bool     // a flaky call removes the resource all the same
+	waits      []time.Duration     // the executor's waits before a retry
 	inspectErr map[string]error
 	calls      []string
 	onCall     func(call string)
@@ -92,7 +95,8 @@ func (p *fakePlanner) Plan(context.Context) (Checker, time.Time, error) {
 
 func newDocker(ids ...string) *fakeDocker {
 	d := &fakeDocker{live: map[string]Snapshot{}, refuse: map[string]error{}, stays: map[string]bool{},
-		vanish: map[string]bool{}, inspectErr: map[string]error{}, clock: t0.Add(daemonAhead)}
+		vanish: map[string]bool{}, inspectErr: map[string]error{}, flaky: map[string][]error{},
+		tookEffect: map[string]bool{}, clock: t0.Add(daemonAhead)}
 	d.audit = &fakeAudit{d: d}
 	for _, id := range ids {
 		d.live[id] = Snapshot{Names: []string{id + "-name"}, Size: 100, State: "exited"}
@@ -133,6 +137,13 @@ func (d *fakeDocker) remove(ctx context.Context, kind, id string) error {
 	}
 	if err := d.refuse[id]; err != nil {
 		return err
+	}
+	if errs := d.flaky[id]; len(errs) > 0 {
+		d.flaky[id] = errs[1:]
+		if d.tookEffect[id] {
+			delete(d.live, id)
+		}
+		return errs[0]
 	}
 	if !d.stays[id] {
 		d.free += d.live[id].Size
@@ -193,9 +204,21 @@ func newExecutor(d *fakeDocker) *Executor {
 
 func newExecutorPlanner(d *fakeDocker) (*Executor, *fakePlanner) {
 	p := &fakePlanner{d: d, checker: fakeChecker{}}
-	e := New(d, d, d, p, d, d.audit, testOrigin)
-	e.now = d.tick
+	e := New(d, d, d, p, d, d.audit, testOrigin, testPolicy(Continue))
+	e.now, e.sleep = d.tick, d.sleep
 	return e, p
+}
+
+// testPolicy has DefaultPolicy's retries.
+func testPolicy(onError ErrorPolicy) Policy {
+	return Policy{OnError: onError, Retry: DefaultPolicy.Retry}
+}
+
+// sleep records the wait; it returns false if ctx is already cancelled, as
+// a real wait would.
+func (d *fakeDocker) sleep(ctx context.Context, w time.Duration) bool {
+	d.waits = append(d.waits, w)
+	return ctx.Err() == nil
 }
 
 func cand(t gc.Type, dockerID string, removeFirst ...string) gc.Candidate {
@@ -460,13 +483,16 @@ func TestStateMachine(t *testing.T) {
 		{Pending, Validating}, {Validating, Executing}, {Executing, Verifying}, {Verifying, Completed},
 		{Pending, Skipped}, {Pending, Aborted}, {Validating, Skipped}, {Validating, Failed}, {Validating, Aborted},
 		{Executing, Failed}, {Executing, Skipped}, {Verifying, Failed},
+		// A retry after a transient failure, and a resource found gone
+		// while checking before a retry.
+		{Verifying, Validating}, {Validating, Verifying},
 	} {
 		if !legal[pair] {
 			t.Errorf("%s -> %s must be legal", pair[0], pair[1])
 		}
 	}
-	if len(legal) != 12 {
-		t.Errorf("%d legal transitions, want 12", len(legal))
+	if len(legal) != 14 {
+		t.Errorf("%d legal transitions, want 14", len(legal))
 	}
 	// Once the removal call is made, there is no aborting it.
 	for _, s := range []Status{Executing, Verifying} {

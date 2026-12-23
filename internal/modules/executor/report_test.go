@@ -15,8 +15,8 @@ import (
 func reportRun(t *testing.T, d *fakeDocker, disk Disk) Report {
 	t.Helper()
 	p := &fakePlanner{d: d, checker: fakeChecker{"volume:vol": "now PROTECTED: labelled orca.gc.protected"}}
-	e := New(d, d, d, p, disk, d.audit, testOrigin)
-	e.now = d.tick
+	e := New(d, d, d, p, disk, d.audit, testOrigin, testPolicy(Continue))
+	e.now, e.sleep = d.tick, d.sleep
 	plan := mixedPlan()
 	plan.Candidates = append(plan.Candidates,
 		gc.Candidate{ID: "image:keep", Type: gc.Image, Name: "keep:1", Class: gc.Protected},
@@ -90,7 +90,7 @@ func TestRunReportAfterAnInterrupt(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := e.Report()
-	if r.After == nil || *r.After != (DiskUsage{Used: 4800, Free: 1200}) || r.Completed != 2 || r.Aborted != 2 {
+	if r.After == nil || *r.After != (DiskUsage{Used: 4800, Free: 1200}) || r.Completed != 2 || r.Aborted != 2 || r.Outcome != PartialSuccess {
 		t.Errorf("report %+v, after %v", r, r.After)
 	}
 }

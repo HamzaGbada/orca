@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 )
 
@@ -415,5 +416,55 @@ func TestDefaultHistoryDir(t *testing.T) {
 	t.Setenv("HOME", "/home/someone")
 	if got := DefaultHistoryDir(false); got != "/home/someone/.local/state/orca/history" {
 		t.Errorf("no XDG_STATE_HOME: %q", got)
+	}
+}
+
+func TestParseOnError(t *testing.T) {
+	if cfg, _ := Parse(nil); cfg.Failures.OnError != executor.Continue {
+		t.Errorf("default %q, want continue", cfg.Failures.OnError)
+	}
+	cfg, err := Parse([]byte("gc:\n  on_error: abort\n"))
+	if err != nil || cfg.Failures.OnError != executor.Abort {
+		t.Errorf("abort: %q %v", cfg.Failures.OnError, err)
+	}
+	if _, err := Parse([]byte("gc:\n  on_error: retry\n")); err == nil || !strings.Contains(err.Error(), `gc.on_error: "retry" is not continue or abort`) {
+		t.Errorf("invalid value: %v", err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if cfg, err = Load("", "gc.on_error=abort"); err != nil || cfg.Failures.OnError != executor.Abort {
+		t.Errorf("--set gc.on_error=abort: %q %v", cfg.Failures.OnError, err)
+	}
+}
+
+func TestParseRetry(t *testing.T) {
+	if cfg, _ := Parse(nil); cfg.Failures.Retry != (executor.Retry{Attempts: 3, Backoff: 2 * time.Second}) {
+		t.Errorf("default %+v", cfg.Failures.Retry)
+	}
+	cfg, err := Parse([]byte("gc:\n  retry:\n    attempts: 5\n    backoff: 500ms\n"))
+	if err != nil || cfg.Failures.Retry != (executor.Retry{Attempts: 5, Backoff: 500 * time.Millisecond}) {
+		t.Errorf("set: %+v %v", cfg.Failures.Retry, err)
+	}
+	if cfg, err = Parse([]byte("gc:\n  retry:\n    attempts: 1\n")); err != nil || cfg.Failures.Retry.Attempts != 1 || cfg.Failures.Retry.Backoff != 2*time.Second {
+		t.Errorf("attempts only: %+v %v", cfg.Failures.Retry, err)
+	}
+	for in, want := range map[string]string{
+		"attempts: 0":   "gc.retry.attempts: 0 is not between 1 and 10",
+		"attempts: 11":  "gc.retry.attempts: 11 is not between 1 and 10",
+		"backoff: 0":    "gc.retry.backoff: 0s is not between 0 and 1m",
+		"backoff: 61s":  "gc.retry.backoff: 1m1s is not between 0 and 1m",
+		"backoff: soon": "invalid duration",
+	} {
+		if _, err := Parse([]byte("gc:\n  retry:\n    " + in + "\n")); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", in, err, want)
+		}
+	}
+	for in, ok := range map[string]bool{"attempts: 10": true, "backoff: 1m": true} {
+		if _, err := Parse([]byte("gc:\n  retry:\n    " + in + "\n")); (err == nil) != ok {
+			t.Errorf("%s: %v", in, err)
+		}
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if cfg, err = Load("", "gc.retry.attempts=1"); err != nil || cfg.Failures.Retry.Attempts != 1 {
+		t.Errorf("--set gc.retry.attempts=1: %+v %v", cfg.Failures.Retry, err)
 	}
 }

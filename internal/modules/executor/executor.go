@@ -61,6 +61,37 @@ type DiskUsage struct {
 	Free int64 `json:"free"`
 }
 
+// ErrorPolicy says what a run does after a removal FAILED (S3-020). Nothing
+// is ever rolled back: Docker deletions can't be undone.
+type ErrorPolicy string
+
+const (
+	// Continue goes on with the other operations; those that must wait
+	// for the failed one are skipped.
+	Continue ErrorPolicy = "continue"
+	// Abort stops the run: the operations not started yet are ABORTED.
+	Abort ErrorPolicy = "abort"
+)
+
+// Retry says how often a removal that failed transiently (the daemon or
+// its connection, a busy mount: engine.ErrTransient) is attempted, and how
+// long to wait before the first retry; each later wait is twice as long.
+// Every attempt is validated again first.
+type Retry struct {
+	Attempts int // in all, the first included; 1: no retry
+	Backoff  time.Duration
+}
+
+// Policy is how runs handle failures.
+type Policy struct {
+	OnError ErrorPolicy
+	Retry   Retry
+}
+
+// DefaultPolicy continues after a failure, and attempts a transient
+// failure 3 times, waiting 2s, then 4s.
+var DefaultPolicy = Policy{OnError: Continue, Retry: Retry{Attempts: 3, Backoff: 2 * time.Second}}
+
 // Executor runs a deletion set. It is the only holder of a Remover. Use a
 // new one for each plan.
 type Executor struct {
@@ -71,13 +102,17 @@ type Executor struct {
 	disk    Disk // nil: freed space not measured (a remote daemon)
 	store   journal.Store
 	origin  Origin
+	policy  Policy
 	now     func() time.Time
+	sleep   func(ctx context.Context, d time.Duration) bool // false: ctx was cancelled first
 
 	// The run's audit log, and the first error writing it.
 	runID  string
 	log    journal.Journal
 	logErr error
 	report Report
+	// stopped is why the run stopped after a failure (Abort), "" if not.
+	stopped string
 
 	// The current fresh look at Docker, and the window of events already
 	// known not to change it: everything up to since, on the daemon's
@@ -90,9 +125,20 @@ type Executor struct {
 // New returns an executor that removes through r, reads resources through
 // i, watches changes through ev, re-plans through p, measures freed space
 // through d (nil: not measured) and keeps the run's audit log in s; o says
-// what started the run.
-func New(r remover.Remover, i Inspector, ev Events, p Planner, d Disk, s journal.Store, o Origin) *Executor {
-	return &Executor{remover: r, inspect: i, events: ev, planner: p, disk: d, store: s, origin: o, now: time.Now}
+// what started the run, pol how to handle failures.
+func New(r remover.Remover, i Inspector, ev Events, p Planner, d Disk, s journal.Store, o Origin, pol Policy) *Executor {
+	return &Executor{remover: r, inspect: i, events: ev, planner: p, disk: d, store: s, origin: o, policy: pol, now: time.Now, sleep: sleep}
+}
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // Log locates the audit log of the run, once Run has started it.
@@ -106,6 +152,10 @@ func (e *Executor) Log() string {
 // maxPlans bounds the fresh looks taken for one operation while Docker
 // keeps changing.
 const maxPlans = 3
+
+// goneAfterFailure notes a completed operation whose removal call failed
+// transiently, but whose resource was gone right after.
+const goneAfterFailure = "gone after a failed attempt: the call likely took effect"
 
 // alreadyGone is the reason of an operation whose resource disappeared
 // before Orca removed it: nothing was deleted, and operations waiting for
@@ -146,7 +196,8 @@ func (e *Executor) Check(ctx context.Context, p gc.Plan) error {
 // nothing is touched. Then:
 //   - an operation waiting for one that did not complete is SKIPPED (an
 //     image whose container could not be removed is kept), and the others
-//     go on;
+//     go on, unless the error policy is Abort: then the first FAILED
+//     operation stops the run, and the rest is ABORTED;
 //   - validation re-checks each operation against a fresh look at Docker
 //     (S3-009, S3-010): the one Check took, and a new one whenever Docker
 //     reports an event that could change a decision. An operation the
@@ -188,6 +239,9 @@ func (e *Executor) Run(ctx context.Context, p gc.Plan) ([]Operation, error) {
 		byID[op.ID] = op
 		e.run(ctx, op, cands[op.ResourceID], byID)
 		e.writeOperation(op, cands[op.ResourceID])
+		if op.Status == Failed && e.policy.OnError == Abort { // after it, nothing else can fail
+			e.stopped = fmt.Sprintf("the run stopped after %s %s failed (gc.on_error: abort)", op.ResourceType, op.Name)
+		}
 	}
 	e.report = newReport(p, ops, started, e.now(), before, e.usage(ctx))
 	e.writeEnd()
@@ -210,6 +264,10 @@ func (e *Executor) run(ctx context.Context, op *Operation, c gc.Candidate, byID 
 		op.Reason = e.logFailed()
 		op.to(Aborted, e.now())
 		return
+	case e.stopped != "":
+		op.Reason = e.stopped
+		op.to(Aborted, e.now())
+		return
 	case ctx.Err() != nil:
 		op.Reason = "the run was stopped"
 		op.to(Aborted, e.now())
@@ -223,75 +281,148 @@ func (e *Executor) run(ctx context.Context, op *Operation, c gc.Candidate, byID 
 		}
 	}
 
-	// Validate and snapshot: Docker as it is now, then the resource.
 	op.to(Validating, e.now())
+	var before int64
+	var measured bool
+	for attempt := 1; ; attempt++ {
+		if !e.validate(ctx, op, c, attempt, before, measured) {
+			return
+		}
+		e.writeStart(op, attempt) // the trace of the call, before it is made
+		if e.logErr != nil {
+			op.Reason = e.logFailed()
+			op.to(Aborted, e.now())
+			return
+		}
+
+		// Execute. From here the attempt runs to its end even if the run
+		// is stopped: a removal cut off half-way, or left unverified,
+		// would leave its outcome unknown. A second interrupt still ends
+		// the process.
+		exec := context.WithoutCancel(ctx)
+		if attempt == 1 {
+			before, measured = e.free(exec)
+		}
+		op.Attempts = attempt
+		op.to(Executing, e.now())
+		reported, err := e.remove(exec, op)
+		switch {
+		case err == nil:
+			e.verify(exec, op, reported, before, measured)
+			return
+		case errors.Is(err, engine.ErrNotFound) && attempt == 1:
+			op.Race, op.Reason = true, alreadyGone
+			op.to(Skipped, e.now())
+			return
+		case errors.Is(err, engine.ErrNotFound): // an earlier attempt took effect
+			op.to(Verifying, e.now())
+			e.goneAfterFailure(exec, op, before, measured)
+			return
+		case !errors.Is(err, engine.ErrTransient):
+			op.Error = err.Error()
+			op.to(Failed, e.now())
+			return
+		}
+
+		// A transient failure: did the call take effect anyway? If not (or
+		// if Docker can't say yet), wait and try again, validating first.
+		op.FailedAttempts = append(op.FailedAttempts, err.Error())
+		op.to(Verifying, e.now())
+		_, ierr := e.inspect.Inspect(exec, op.ResourceType, op.DockerID)
+		switch {
+		case errors.Is(ierr, engine.ErrNotFound):
+			e.goneAfterFailure(exec, op, before, measured)
+			return
+		case attempt >= e.policy.Retry.Attempts:
+			op.Error = err.Error()
+			if attempt > 1 {
+				op.Error += fmt.Sprintf(" (after %d attempts)", attempt)
+			}
+			op.to(Failed, e.now())
+			return
+		}
+		wait := e.policy.Retry.Backoff << (attempt - 1)
+		e.writeRetry(op, attempt, err, wait)
+		if e.logErr != nil {
+			op.Error = err.Error() + "; not retried: " + e.logFailed()
+			op.to(Failed, e.now())
+			return
+		}
+		if !e.sleep(ctx, wait) {
+			e.stop(op, attempt+1)
+			return
+		}
+		op.to(Validating, e.now()) // the retry
+	}
+}
+
+// validate checks, right before an attempt, that the operation may still
+// remove its resource: Docker as it is now, then the resource. It returns
+// false once the operation has ended (skipped, failed, aborted, or found
+// gone after a failed attempt).
+func (e *Executor) validate(ctx context.Context, op *Operation, c gc.Candidate, attempt int, before int64, measured bool) bool {
 	err := e.current(ctx)
 	switch {
 	case errors.Is(err, errKeptChanging):
 		op.Race, op.Reason = true, err.Error()
 		op.to(Skipped, e.now())
-		return
+		return false
 	case err != nil:
 		op.Error = "validation: " + err.Error()
 		op.to(Failed, e.now())
-		return
+		return false
 	}
 	snap, err := e.inspect.Inspect(ctx, op.ResourceType, op.DockerID)
 	switch {
-	case errors.Is(err, engine.ErrNotFound):
+	case errors.Is(err, engine.ErrNotFound) && attempt == 1:
 		op.Race, op.Reason = true, alreadyGone
 		op.to(Skipped, e.now())
-		return
+		return false
+	case errors.Is(err, engine.ErrNotFound): // gone during the wait
+		op.to(Verifying, e.now())
+		e.goneAfterFailure(context.WithoutCancel(ctx), op, before, measured)
+		return false
 	case err != nil:
 		op.Error = "validation: " + err.Error()
 		op.to(Failed, e.now())
-		return
+		return false
 	}
 	snap.CapturedAt = e.now()
 	op.Snapshot = &snap
 	if op.ResourceType == gc.Container && !stopped[snap.State] {
 		op.Race, op.Reason = true, fmt.Sprintf("now %s: orca removes only stopped containers", snap.State)
 		op.to(Skipped, e.now())
-		return
+		return false
 	}
 	if why := e.checker.Recheck(c); why != "" {
 		op.Race, op.Reason = true, "changed since the plan: "+why
 		op.to(Skipped, e.now())
-		return
+		return false
 	}
 	if ctx.Err() != nil {
+		e.stop(op, attempt)
+		return false
+	}
+	return true
+}
+
+// stop ends an operation when the run is stopped before the given
+// attempt: ABORTED before the first, FAILED with the last error before a
+// retry.
+func (e *Executor) stop(op *Operation, attempt int) {
+	if attempt == 1 {
 		op.Reason = "the run was stopped"
 		op.to(Aborted, e.now())
 		return
 	}
-	e.writeStart(op) // the trace of the call, before it is made
-	if e.logErr != nil {
-		op.Reason = e.logFailed()
-		op.to(Aborted, e.now())
-		return
-	}
+	op.Error = op.FailedAttempts[len(op.FailedAttempts)-1] + "; the run was stopped before retrying"
+	op.to(Failed, e.now())
+}
 
-	// Execute. From here the operation runs to its end even if the run is
-	// stopped: a removal cut off half-way, or left unverified, would leave
-	// its outcome unknown. A second interrupt still ends the process.
-	ctx = context.WithoutCancel(ctx)
-	before, measured := e.free(ctx)
-	op.to(Executing, e.now())
-	reported, err := e.remove(ctx, op)
-	switch {
-	case errors.Is(err, engine.ErrNotFound):
-		op.Race, op.Reason = true, alreadyGone
-		op.to(Skipped, e.now())
-		return
-	case err != nil:
-		op.Error = err.Error()
-		op.to(Failed, e.now())
-		return
-	}
-
-	// Verify.
+// verify checks that a removal call that succeeded left nothing behind.
+func (e *Executor) verify(ctx context.Context, op *Operation, reported, before int64, measured bool) {
 	op.to(Verifying, e.now())
-	_, err = e.inspect.Inspect(ctx, op.ResourceType, op.DockerID)
+	_, err := e.inspect.Inspect(ctx, op.ResourceType, op.DockerID)
 	switch {
 	case errors.Is(err, engine.ErrNotFound):
 		e.recordFreed(ctx, op, reported, before, measured)
@@ -303,6 +434,18 @@ func (e *Executor) run(ctx context.Context, op *Operation, c gc.Candidate, byID 
 		op.Error = "verification: still present after removal"
 		op.to(Failed, e.now())
 	}
+}
+
+// goneAfterFailure completes an operation whose resource is gone after a
+// transient failure: the call likely took effect. Freed space is the
+// change since before the first attempt; for build cache, without the
+// builder's report, unknown.
+func (e *Executor) goneAfterFailure(ctx context.Context, op *Operation, before int64, measured bool) {
+	op.Reason = goneAfterFailure
+	if op.ResourceType != gc.BuildCache {
+		e.recordFreed(ctx, op, 0, before, measured)
+	}
+	op.to(Completed, e.now())
 }
 
 // current makes sure the checker reflects Docker as it is now: it takes a

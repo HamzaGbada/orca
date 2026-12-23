@@ -11,6 +11,8 @@ import (
 // after, what was deleted and recovered by type, and how many operations
 // did not complete.
 type Report struct {
+	// Outcome is Success, PartialSuccess or Failure.
+	Outcome   string    `json:"outcome"`
 	StartedAt time.Time `json:"started_at"`
 	EndedAt   time.Time `json:"ended_at"`
 	// Before and After are the data root's filesystem around the run; nil
@@ -32,6 +34,14 @@ type Report struct {
 	// Protected counts the plan's PROTECTED resources: never touched.
 	Protected int `json:"protected"`
 }
+
+// Outcomes of a run. Skipped operations (races) are expected and don't
+// make a run less successful; a failed or aborted one does.
+const (
+	Success        = "SUCCESS"         // nothing failed or aborted
+	PartialSuccess = "PARTIAL SUCCESS" // some removed, some failed or aborted
+	Failure        = "FAILED"          // nothing removed, something failed or aborted
+)
 
 // Report returns the report of the run, once Run has returned operations.
 func (e *Executor) Report() Report { return e.report }
@@ -62,6 +72,14 @@ func newReport(p gc.Plan, ops []*Operation, started, ended time.Time, before, af
 		if c.Class == gc.Protected {
 			r.Protected++
 		}
+	}
+	switch {
+	case r.Failed+r.Aborted == 0:
+		r.Outcome = Success
+	case r.Completed > 0:
+		r.Outcome = PartialSuccess
+	default:
+		r.Outcome = Failure
 	}
 	return r
 }

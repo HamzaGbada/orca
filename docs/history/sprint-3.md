@@ -1067,3 +1067,176 @@ to 9). This part is under `[Unreleased]`.
 - Step 75: retries (attempts, retryable vs not, backoff, final state).
 - Open: the shared build-cache estimate (Part 7); S3-014's size policy;
   steps 64–65; S3-005, S3-015, S3-016.
+
+## Part 11: Partial-failure policy, S3-020 (step 74) (2026-12-23)
+
+Released version at the time: v0.4.0; under `[Unreleased]`.
+
+### Decisions (made with the user)
+
+- **`gc.on_error: continue | abort`, default `continue`** (v0.4.0's
+  behaviour); one run can override it with `--set gc.on_error=abort`. No
+  new flag.
+- **Only FAILED operations trigger `abort`** (a removal call, its
+  validation or its verification failed). Races (SKIPPED: changed since the
+  plan, already gone, not stopped) are expected safety outcomes and never
+  stop a run.
+- **The report states the outcome**: `SUCCESS` (nothing failed or aborted;
+  skips are fine), `PARTIAL SUCCESS` (some removed, some failed or aborted),
+  `FAILED` (nothing removed, something failed or aborted).
+
+### Implemented
+
+- **Executor**: `ErrorPolicy` (`Continue`, `Abort`), a new parameter of
+  `New`. With `Abort`, the first FAILED operation stops the run: every
+  operation after it is ABORTED with "the run stopped after <type> <name>
+  failed (gc.on_error: abort)". Nothing is rolled back. The audit run record
+  has `on_error`.
+- **Report**: `Outcome` (`SUCCESS`, `PARTIAL SUCCESS`, `FAILED`), also in
+  `--json` and the audit `end` record; the text report starts with
+  `Result: <outcome>`.
+- **Config**: `gc.on_error` (validated; default `continue`), in
+  `config.Config.OnError`, passed by the bootstrap; documented in
+  `configs/example.yaml`.
+- S3-020's other items were already there: failed operations recorded
+  (report, `--json`, audit log), the final report, a failed deletion never
+  reported as a success (exit 1 when any removal failed). "Retry safe
+  operations" is step 75.
+- Docs: `docs/gc-planning.md` §11, `docs/deletion-strategy.md` (strategy 14
+  status), `CHANGELOG.md`.
+
+### Verification
+
+- Unit: `TestRunErrorPolicy` (continue vs abort after a failed container
+  removal: statuses, removal calls, reason, outcome, audit `on_error`),
+  `TestRunAbortIgnoresRaces`, `TestRunOutcome` (SUCCESS, FAILED, end
+  record), the outcome of an interrupted run (`PARTIAL SUCCESS`) in
+  `TestRunReportAfterAnInterrupt` (executor); `TestParseOnError` (default,
+  abort, invalid value, `--set`) (config); `Result:` line in `TestGCExecute`
+  (CLI).
+- Integration tests (real Docker, default `continue`): pass; no
+  `orca-it-*` resource left.
+- **Mutation checks**: 10 rules broken on purpose, 8 caught at first. One
+  survivor was a real gap (aborted operations ignored in the outcome, so
+  an interrupted run read SUCCESS), now caught by
+  `TestRunReportAfterAnInterrupt`. The other was equivalent (a guard
+  keeping the first failure's name: after a stop nothing else can fail), so
+  the guard was removed. Now 9 of 9:
+
+| Mutation | Caught by |
+|---|---|
+| abort regardless of the policy | TestRunErrorPolicy and 5 more |
+| races stop the run | TestRunAbortIgnoresRaces |
+| abort never stops anything | TestRunErrorPolicy, TestRunOutcome |
+| aborted ignored in the outcome | TestRunReportAfterAnInterrupt (added) |
+| never FAILED | TestRunOutcome |
+| policy not in the audit log | TestRunErrorPolicy |
+| invalid `on_error` accepted / no default (2) | TestParseOnError, TestExampleFileIsValid |
+| outcome not shown | TestGCExecute |
+
+- Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`, integration tests: all pass.
+
+### Next
+
+- Step 75: retries (maximum attempts, retryable vs non-retryable errors,
+  backoff, final failure state); S3-020's "retry safe operations".
+- Then S3-021 (step 76): `orca recover`, reading the audit log.
+
+## Part 12: Retry strategy (step 75) (2026-12-23)
+
+Released version at the time: v0.4.0; under `[Unreleased]`.
+
+### Decisions (made with the user)
+
+- **Retry transient failures only**: the daemon not answering (503, a
+  refused or timed-out connection), a connection dropped or timed out
+  mid-request, and "device or resource busy" (a mount still being
+  released). Never: in use or conflict, permission denied, invalid request,
+  not implemented, other daemon errors.
+- **Full re-validation before every retry**, exactly as before the first
+  attempt (event check or fresh look, inspect, stopped check, Recheck):
+  a resource changed during the wait is SKIPPED as a race.
+- **Configurable**: `gc.retry.attempts` (in all, default 3; 1 = no retry)
+  and `gc.retry.backoff` (first wait, default 2s, doubled: 2s, 4s).
+- **Gone after a failed attempt = COMPLETED**, noted "gone after a failed
+  attempt: the call likely took effect", with the space freed since before
+  the first attempt.
+
+### Implemented
+
+- **Engine contract**: `engine.ErrTransient`; the `remover.Remover` doc says
+  a passing failure is reported with it.
+- **Docker driver** (`remove.go`): `removal(err)` replaces `notFound` on
+  the removal path (the four removal calls, the image inspect before the
+  removal, the untag inspect) and adds `transient(err)`. Probing the Moby
+  client showed its "connection failed" error type also covers permission
+  denied on the socket, a missing socket and TLS errors, and that a missing
+  socket is a `net.Error` too. So only "Cannot connect to the Docker
+  daemon" (refused or timed out) counts, and only `net.Error`s that timed
+  out. A missing socket is treated as a wrong path (permanent).
+- **Executor**:
+  - `Policy{OnError, Retry{Attempts, Backoff}}` and `DefaultPolicy`
+    replace the `ErrorPolicy` parameter of `New`.
+  - `run()` is split into `validate` (before every attempt), the attempt
+    loop, `verify`, `goneAfterFailure` and `stop`.
+  - After a transient failure it inspects: gone means COMPLETED (noted);
+    present or unknown means wait, then retry (an inspect error doesn't
+    stop the retry: when the connection is down, the check fails too).
+  - New transitions: VERIFYING → VALIDATING (a retry) and VALIDATING →
+    VERIFYING (found gone while validating a retry).
+  - Ctrl-C during a wait gives FAILED with the last error and "; the run
+    was stopped before retrying"; the remaining operations are ABORTED.
+  - The last failure reads "(after N attempts)". Freed space is measured
+    from before the first attempt (partial effects included); for build
+    cache found gone it is unknown (no builder report).
+  - `Operation.Attempts` and `FailedAttempts`.
+  - Audit: `retry` records, `attempt` in `start`, `attempts` and
+    `failed_attempts` in `operation`, the policy in `run`. A retry that
+    can't be logged is not made (FAILED).
+- **Config**: `gc.retry.attempts` (1 to 10) and `gc.retry.backoff` (more
+  than 0, up to 1m), in `config.Config.Failures` (with `on_error`);
+  `configs/example.yaml`.
+- Docs: `docs/gc-planning.md` §11 (behaviour, audit fields),
+  `docs/deletion-strategy.md` (strategy 14), `CHANGELOG.md`.
+
+### Verification
+
+- Unit, executor (`retry_test.go`):
+  - `TestRunRetriesATransientFailure`: second validated call, waits,
+    freed from before the first attempt, audit records.
+  - `TestRunGivesUpAfterTheLastAttempt`: 2s then 4s, "(after 3 attempts)",
+    dependent skipped.
+  - `TestRunRetryPolicy`: attempts 1; a permanent error is not retried.
+  - `TestRunGoneAfterAFailedAttempt`: right after, during the wait, at the
+    retry, build cache.
+  - `TestRunRetryIsValidatedAgain`: started during the wait, so a race.
+  - `TestRunRetriesWhenDockerCannotSay`.
+  - `TestRunInterruptedBeforeARetry`.
+  - `TestStateMachine`: 14 transitions.
+- Unit, driver: `TestRemovalErrors` (each class of error) and
+  `TestRemovalErrorsFromTheClient`: the real Moby client against Unix
+  sockets that refuse, drop, are missing or are denied, and every removal
+  method classifying its errors.
+- Unit, config: `TestParseRetry`.
+- Integration tests (real Docker): pass; no `orca-it-*` resource left. A
+  transient Docker failure can't be caused on purpose against the real
+  daemon, hence the socket tests.
+- **Mutation checks**: 29 rules broken on purpose.
+  - The first round found real gaps: "a freed-space measure taken from
+    the last attempt", "a removal call not classified", "a took-effect
+    check skipped", and two broken classification rules. Tests were added
+    for each.
+  - It also showed that the first classification treated permission
+    denied as transient. That is fixed, and the real-socket test covers
+    it.
+  - Now 28 of 29 caught. The survivor is the untag inspect's
+    classification, only reachable with an image tagged in several
+    repositories while Docker fails.
+- Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`, integration tests: all pass.
+
+### Next
+
+- Step 76 (S3-021): `orca recover`, reading the audit log of an
+  interrupted run.

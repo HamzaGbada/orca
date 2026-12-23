@@ -25,6 +25,7 @@ import (
 	"github.com/docker/go-units"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/pressure"
 	"github.com/HamzaGbada/orca/internal/modules/volumes"
@@ -47,6 +48,9 @@ type Config struct {
 	Hosts map[string]Host
 	// GC configures the garbage-collection planner (orca plan).
 	GC gc.Policy
+	// Failures is how a deleting run handles a failed removal: gc.on_error
+	// and gc.retry.
+	Failures executor.Policy
 	// HistoryDir holds the audit logs of deleting runs; "" for the default
 	// (DefaultHistoryDir).
 	HistoryDir string
@@ -71,7 +75,8 @@ func Default() Config {
 			ProtectedPatterns: append([]string{}, volumes.DefaultPolicy.ProtectedPatterns...),
 			ProtectedProjects: append([]string{}, volumes.DefaultPolicy.ProtectedProjects...),
 		},
-		GC: gc.DefaultPolicy(),
+		GC:       gc.DefaultPolicy(),
+		Failures: executor.DefaultPolicy,
 	}
 }
 
@@ -108,7 +113,12 @@ type file struct {
 		} `yaml:"weights"`
 		MinScore    *float64 `yaml:"min_score"`
 		MaxDeletion *size    `yaml:"max_deletion"`
-		Images      *struct {
+		OnError     *string  `yaml:"on_error"`
+		Retry       *struct {
+			Attempts *int `yaml:"attempts"`
+			Backoff  *dur `yaml:"backoff"`
+		} `yaml:"retry"`
+		Images *struct {
 			typeRule  `yaml:",inline"`
 			Retention *dur `yaml:"retention"`
 		} `yaml:"images"`
@@ -353,6 +363,24 @@ func Parse(data []byte) (Config, error) {
 			cfg.GC.MinScore = g.MinScore
 		}
 		setIf(&cfg.GC.MaxDeletion, (*int64)(g.MaxDeletion))
+		if g.OnError != nil {
+			switch p := executor.ErrorPolicy(*g.OnError); p {
+			case executor.Continue, executor.Abort:
+				cfg.Failures.OnError = p
+			default:
+				return Config{}, fmt.Errorf("gc.on_error: %q is not continue or abort", *g.OnError)
+			}
+		}
+		if r := g.Retry; r != nil {
+			setIf(&cfg.Failures.Retry.Attempts, r.Attempts)
+			setIf(&cfg.Failures.Retry.Backoff, (*time.Duration)(r.Backoff))
+		}
+		if a := cfg.Failures.Retry.Attempts; a < 1 || a > 10 {
+			return Config{}, fmt.Errorf("gc.retry.attempts: %d is not between 1 and 10", a)
+		}
+		if b := cfg.Failures.Retry.Backoff; b <= 0 || b > time.Minute {
+			return Config{}, fmt.Errorf("gc.retry.backoff: %s is not between 0 and 1m", b)
+		}
 		var images *typeRule
 		if i := g.Images; i != nil {
 			images = &i.typeRule

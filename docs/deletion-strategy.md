@@ -64,7 +64,7 @@ flowchart LR
 | | 11 | [Greedy selection until the target](#11-greedy-selection-until-the-target) | Done, except stopping on the measured free space |
 | | 12 | [Disk pressure](#12-disk-pressure) | levels and the required amount done, the rest Sprint 3 |
 | | 13 | [Deleting in a safe order](#13-deleting-in-a-safe-order) | Done |
-| | 14 | [Check again, delete, verify](#14-check-again-delete-verify) | Done, with the audit log; retries, error policy and recovery Sprint 3 |
+| | 14 | [Check again, delete, verify](#14-check-again-delete-verify) | Done, with the audit log, the error policy and retries; recovery Sprint 3 |
 | | 15 | [Modes and safety levels](#15-modes-and-safety-levels) | modes done, safety levels Sprint 3 |
 | 5. Smarter decisions | 16 | [Rules and their priority](#16-rules-and-their-priority) | partly done, the rest Sprint 4 |
 | | 17 | [The heat model](#17-the-heat-model) | Sprint 4 |
@@ -1429,9 +1429,12 @@ prune. It never runs `rm -rf /var/lib/docker/...`.
 **Status: Done**: checking again, deleting one resource per call and
 verifying (`internal/modules/executor`, `internal/drivers/docker/remove.go`),
 and the audit log (one `gc-run-<time>.jsonl` per run; `status` is
-`COMPLETED`, `SKIPPED`, `FAILED` or `ABORTED`). If a deletion fails, Orca
-continues with the rest, except what must wait for it. The error policy,
-retries and `orca recover` are **Sprint 3** (§29 to §31 of its plan).
+`COMPLETED`, `SKIPPED`, `FAILED` or `ABORTED`), and the error policy: if a
+deletion fails, Orca continues with the rest, except what must wait for it
+(`gc.on_error: continue`, the default), or stops (`abort`); the report says
+`SUCCESS`, `PARTIAL SUCCESS` or `FAILED`. A transient failure (Docker not
+answering, a dropped connection, a busy mount) is retried after a new
+check (`gc.retry`). `orca recover` is **Sprint 3** (§31 of its plan).
 
 ### 15. Modes and safety levels
 

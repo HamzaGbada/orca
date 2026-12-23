@@ -311,7 +311,7 @@ func writeReport(w io.Writer, r executor.Report, ops []executor.Operation) {
 		}
 		fmt.Fprintf(w, "%s\n  %-13s %s\n  %-13s %s\n", title, "Used:", size(u.Used), "Free:", size(u.Free))
 	}
-	fmt.Fprintf(w, "ORCA GC REPORT\n%s\n", rule)
+	fmt.Fprintf(w, "ORCA GC REPORT\n%s\nResult: %s\n\n", rule, r.Outcome)
 	disk("Before:", r.Before)
 	fmt.Fprintln(w, "\nDeleted:")
 	for _, rt := range reportTypes {

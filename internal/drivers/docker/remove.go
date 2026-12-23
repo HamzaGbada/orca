@@ -2,9 +2,13 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"slices"
 	"strings"
+	"syscall"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
@@ -22,7 +26,7 @@ var _ remover.Remover = (*Client)(nil)
 func (c *Client) RemoveImage(ctx context.Context, imageID string) error {
 	img, err := c.api.ImageInspect(ctx, imageID)
 	if err != nil {
-		return fmt.Errorf("inspect image %s: %w", imageID, notFound(err))
+		return fmt.Errorf("inspect image %s: %w", imageID, removal(err))
 	}
 	if img.ID != imageID {
 		return fmt.Errorf("image %s: Docker resolves it to image %s; refusing anything but an exact ID", imageID, img.ID)
@@ -85,7 +89,7 @@ func (c *Client) untag(ctx context.Context, imageID, ref string) error {
 	case cerrdefs.IsNotFound(err):
 		return nil // already gone
 	case err != nil:
-		return fmt.Errorf("inspect %s: %w", ref, err)
+		return fmt.Errorf("inspect %s: %w", ref, removal(err))
 	case now.ID != imageID:
 		return fmt.Errorf("image %s: %s now names image %s; left alone", imageID, ref, now.ID)
 	}
@@ -97,7 +101,7 @@ func (c *Client) untag(ctx context.Context, imageID, ref string) error {
 func (c *Client) removeImage(ctx context.Context, imageID, ref string) error {
 	res, err := c.api.ImageRemove(ctx, ref, client.ImageRemoveOptions{Force: false, PruneChildren: false})
 	if err != nil {
-		return fmt.Errorf("remove image %s: %w", ref, notFound(err))
+		return fmt.Errorf("remove image %s: %w", ref, removal(err))
 	}
 	for _, item := range res.Items {
 		if item.Deleted != "" && item.Deleted != imageID {
@@ -132,7 +136,7 @@ func sortedKeys(m map[string][]string) []string {
 func (c *Client) RemoveContainer(ctx context.Context, containerID string) error {
 	_, err := c.api.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: false, RemoveVolumes: false, RemoveLinks: false})
 	if err != nil {
-		return fmt.Errorf("remove container %s: %w", containerID, notFound(err))
+		return fmt.Errorf("remove container %s: %w", containerID, removal(err))
 	}
 	return nil
 }
@@ -140,7 +144,7 @@ func (c *Client) RemoveContainer(ctx context.Context, containerID string) error 
 func (c *Client) RemoveVolume(ctx context.Context, name string) error {
 	_, err := c.api.VolumeRemove(ctx, name, client.VolumeRemoveOptions{Force: false})
 	if err != nil {
-		return fmt.Errorf("remove volume %s: %w", name, notFound(err))
+		return fmt.Errorf("remove volume %s: %w", name, removal(err))
 	}
 	return nil
 }
@@ -151,7 +155,7 @@ func (c *Client) RemoveVolume(ctx context.Context, name string) error {
 func (c *Client) RemoveBuildCache(ctx context.Context, id string) (int64, error) {
 	res, err := c.api.BuildCachePrune(ctx, client.BuildCachePruneOptions{All: true, Filters: make(client.Filters).Add("id", id)})
 	if err != nil {
-		return 0, fmt.Errorf("remove build cache %s: %w", id, err)
+		return 0, fmt.Errorf("remove build cache %s: %w", id, removal(err))
 	}
 	r := res.Report
 	for _, d := range r.CachesDeleted {
@@ -170,4 +174,34 @@ func (c *Client) RemoveBuildCache(ctx context.Context, id string) (int64, error)
 		return 0, fmt.Errorf("remove build cache %s: the builder kept it (in use?)", id)
 	}
 	return int64(r.SpaceReclaimed), nil
+}
+
+// removal classifies an error of the removal path: engine.ErrNotFound for a
+// resource that no longer exists, engine.ErrTransient for a failure worth
+// retrying; anything else (in use, conflict, permission, invalid request,
+// other daemon errors) is returned as is.
+func removal(err error) error {
+	switch {
+	case cerrdefs.IsNotFound(err):
+		return fmt.Errorf("%w: %v", engine.ErrNotFound, err)
+	case transient(err):
+		return fmt.Errorf("%w: %v", engine.ErrTransient, err)
+	}
+	return err
+}
+
+// transient reports a failure that can pass by itself: the daemon not
+// answering (503, refused or timed-out connection: the client reports
+// both as "Cannot connect to the Docker daemon"), a connection dropped
+// or timed out mid-request, or a mount still being released ("device or
+// resource busy"). The client's other connection failures (permission
+// denied, socket missing, TLS) are permanent.
+func transient(err error) bool {
+	var netErr net.Error
+	return cerrdefs.IsUnavailable(err) || errors.Is(err, context.DeadlineExceeded) ||
+		client.IsErrConnectionFailed(err) && strings.Contains(err.Error(), "Cannot connect to the Docker daemon") ||
+		errors.As(err, &netErr) && netErr.Timeout() ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		strings.Contains(err.Error(), "device or resource busy")
 }

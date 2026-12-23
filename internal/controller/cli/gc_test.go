@@ -160,6 +160,7 @@ func TestGCExecute(t *testing.T) {
 		Before: &executor.DiskUsage{Used: 5000, Free: 1000}, After: &executor.DiskUsage{Used: 4750, Free: 1250},
 		Deleted:         map[gc.Type]int{gc.Container: 1, gc.Volume: 1},
 		RecoveredByType: map[gc.Type]int64{gc.Container: 250}, Recovered: 250, Unmeasured: 1, Protected: 2,
+		Outcome: executor.Success,
 	}}
 	made := 0
 	code, stdout, stderr := runIn(withExecutor(x, &made), "DELETE 300B\n", "gc", "--execute", path)
@@ -181,7 +182,7 @@ func TestGCExecute(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"ORCA GC REPORT", "Before:\n  Used:         5kB\n  Free:         1kB",
+		"ORCA GC REPORT", "Result: SUCCESS\n\nBefore:\n  Used:         5kB\n  Free:         1kB",
 		"Deleted:\n  Images:       0\n  Containers:   1\n  Build cache:  0\n  Volumes:      1",
 		"Recovered:\n  Images:       0B\n  Containers:   250B\n  Build cache:  0B\n  Volumes:      0B",
 		"Total:\n  250B, and 1 removal(s) not measured", "After:\n  Used:         4.75kB\n  Free:         1.25kB",
