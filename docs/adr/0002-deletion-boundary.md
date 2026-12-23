@@ -127,3 +127,17 @@ details; the boundary itself is unchanged.
 Mutating Moby calls are confined to `remove.go`:
 `TestDockerDriverIsReadOnly` allows `ImageRemove`, `ContainerRemove`,
 `VolumeRemove` and `BuildCachePrune` there, and nowhere else.
+
+## Implementation note (2026-12-23): wiring into `orca gc`
+
+Rule 4 as built: the bootstrap gives the CLI a factory,
+`Services.NewExecutor`, called only by `orca gc --interactive` (after the
+final confirmation) and `orca gc --execute` (before the prompt, so that a
+bad plan file is refused first; `Run` only after the typed confirmation).
+The CLI sees the
+executor only as an interface with two methods, `Check` (refuse a plan
+before anything is touched: no deletion set, a set failing
+`Plan.CheckOrder`, another daemon, data root or storage driver) and `Run`;
+it never holds the `Remover`, and `TestOnlyExecutorUsesRemover` still
+rejects it there. The plan file records the daemon's ID (`daemon.id`) for
+that check.

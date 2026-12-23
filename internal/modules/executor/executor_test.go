@@ -73,7 +73,7 @@ type fakePlanner struct {
 
 type fakeChecker map[string]string // candidate ID, or "daemon" -> why not
 
-func (c fakeChecker) Recheck(cand gc.Candidate) string { return c[cand.ID] }
+func (c fakeChecker) Recheck(cand gc.Candidate) string  { return c[cand.ID] }
 func (c fakeChecker) RecheckDaemon(gc.DaemonRef) string { return c["daemon"] }
 
 func (p *fakePlanner) Plan(context.Context) (Checker, time.Time, error) {

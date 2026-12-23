@@ -15,13 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/HamzaGbada/orca/internal/config"
-	"github.com/HamzaGbada/orca/internal/drivers/filesystem"
+	"github.com/HamzaGbada/orca/internal/bootstrap"
+	"github.com/HamzaGbada/orca/internal/controller/cli"
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
 	"github.com/HamzaGbada/orca/internal/extensions/remover"
 	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
-	"github.com/HamzaGbada/orca/internal/modules/inventory"
 )
 
 // throwaway are resources the test creates for itself, all named after a
@@ -223,20 +222,18 @@ func TestExecutorEndToEndOnRealDocker(t *testing.T) {
 		ours["buildcache:"+id] = true
 	}
 
-	cfg := config.Default()
-	p := cfg.GC
-	// The test's resources are seconds old: no recent-review window, no
-	// retention.
-	p.ReviewRecent, p.StoppedContainerRetention, p.BuildCacheRetention = 0, 0, 0
-	p.Types[gc.Volume] = gc.TypeRule{Enabled: ptrTrue()}
-	c := inventory.NewCollector(e, filesystem.Measurer{}, filesystem.LayerDB{}, inventory.Options{
-		Disk: cfg.Disk, LargeLogBytes: cfg.LargeLogBytes, Volumes: cfg.Volumes,
-	})
-	inv, err := c.Collect(ctx)
+	// Wired as orca gc wires it (bootstrap), with a configuration of its
+	// own: the test's resources are seconds old, so no recent-review window
+	// and no retention; volumes allowed.
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // never the user's configuration
+	svc, err := bootstrap.Connect(ctx, cli.Options{Timeout: 10 * time.Second, Overrides: []string{
+		"gc.review.recent=0", "gc.stopped_container_retention=0", "gc.build_cache_retention=0", "gc.volumes.enabled=true",
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := gc.Analyze(inv, p)
+	defer svc.Close()
+	a, err := svc.GC.Analyze(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,9 +255,28 @@ func TestExecutorEndToEndOnRealDocker(t *testing.T) {
 			t.Fatalf("%s is not in the deletion set %v; explain: %s", want, set, explain(a, want))
 		}
 	}
+	if a.Plan.Daemon.ID == "" {
+		t.Fatal("the plan records no daemon ID")
+	}
 
-	x := executor.New(e.(remover.Remover), executor.NewInspector(e), e, executor.NewPlanner(c, p),
-		executor.NewDisk(filesystem.Measurer{}, inv.Host.DataRoot))
+	// A plan from another daemon is refused before anything is touched.
+	other := a.Plan
+	other.Daemon.ID = "not-this-daemon"
+	x, err := svc.NewExecutor(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := x.Check(ctx, other); err == nil || !strings.Contains(err.Error(), "another Docker daemon") {
+		t.Fatalf("Check of another daemon's plan: %v", err)
+	}
+	if imageGone(t, e, w.image) {
+		t.Fatal("the refused plan removed the image")
+	}
+
+	x, err = svc.NewExecutor(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ops, err := x.Run(ctx, a.Plan)
 	if err != nil {
 		t.Fatal(err)

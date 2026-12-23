@@ -49,6 +49,8 @@ func Connect(ctx context.Context, opts cli.Options) (*cli.Services, error) {
 		Storage:      storage.NewService(dc, fs),
 		Inventory:    collector,
 		GC:           gc.NewService(collector, cfg.GC),
+		ConfigSource: cfg.Source,
+		Close:        dc.Close,
 		// The Remover reaches the executor only when a deleting run asks
 		// for one (ADR 0002, rule 4).
 		NewExecutor: func(ctx context.Context) (cli.Executor, error) {
@@ -62,8 +64,6 @@ func Connect(ctx context.Context, opts cli.Options) (*cli.Services, error) {
 			}
 			return executor.New(dc, executor.NewInspector(dc), dc, executor.NewPlanner(collector, cfg.GC), disk), nil
 		},
-		ConfigSource: cfg.Source,
-		Close:        dc.Close,
 	}, nil
 }
 

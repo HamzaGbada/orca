@@ -39,10 +39,10 @@ Rules, enforced by `tests/architecture_test.go`:
    `BuildCachePrune`), allowed in `internal/drivers/docker/remove.go` only.
    Adding a method to either list is a design decision and must be justified
    in review.
-4. Read-only until the Sprint 3 executor (`tests/readonly_test.go`): the
+4. Read-only outside the executor (`tests/readonly_test.go`): the
    `engine.Engine` contract only has reviewed read-only methods, and no code
    writes, renames or removes files or runs programs outside the reviewed
-   exceptions.
+   exceptions (`orca graph -o`/`--open`, `orca gc --plan`'s plan file).
 5. Deletion has its own contract, `internal/extensions/remover`: four
    methods, each removing one named resource, never forced. Only the
    executor (`internal/modules/executor`), `bootstrap` and drivers may use

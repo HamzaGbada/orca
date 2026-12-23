@@ -7,10 +7,37 @@ change CLI output and JSON fields.
 
 ## [Unreleased]
 
-Policy engine and deletion set (start of Sprint 3). Still read-only: no
-command can delete or modify anything.
+Policy engine, deletion set and the first deletion (Sprint 3). Only
+`orca gc --interactive` and `orca gc --execute` delete, after a confirmation
+typed on a terminal; every other command is still read-only.
 
 ### Added
+
+- **`orca gc` deletes, after you confirm.** `--plan` writes the deletion set
+  to a new `gc-plan-<time>.json` (never overwriting) to review;
+  `--execute <plan>` deletes it after you type `DELETE <size>`;
+  `--interactive` asks `Delete? [y/N]` for each candidate in deletion order
+  (keeping, without asking, whatever must wait for a candidate you keep),
+  then once more for everything approved. Both need a terminal: with stdin
+  piped, nothing is deleted. Safety:
+  - a plan file is refused before the prompt if its deletion set fails the
+    order check (a hand-edited file) or it was made on another Docker
+    daemon, data root or storage driver;
+  - right before each removal Orca looks at Docker again, with the current
+    configuration, and skips (as a race) what is now in use, recreated,
+    protected, riskier, no longer allowed, or a container that is not
+    stopped; a Docker event during the run triggers a new look;
+  - one resource per Docker API call, never forced (images by ID; a
+    container's anonymous volumes are kept; one build cache record per
+    prune), in deletion order, each removal verified; if one fails, what
+    must wait for it is skipped and the rest goes on; Ctrl-C stops before
+    the next removal;
+  - every operation is reported with its status, reason and what it freed
+    (the builder's report for build cache, the change of free space on the
+    data root otherwise; local daemon only); `--json` writes the operations;
+    exit status 1 if any removal failed.
+- The plan file records the daemon's ID (`daemon.id`). Plan files written
+  before it can't be executed: make a new one.
 
 - **Deletion set:** what `orca gc` would delete, chosen highest-ranked first
   until a goal is met. By default the goal is the new `disk.target` (65%):
@@ -48,6 +75,8 @@ command can delete or modify anything.
 
 ### Changed
 
+- **`orca gc` needs a mode**: one of `--dry-run`, `--plan`,
+  `--execute <plan>`, `--interactive`.
 - **Volume deletion is disabled by default** (`gc.volumes.enabled: false`).
   Classes are unchanged: volumes are still SAFE or REVIEW, and listed as
   skipped.
@@ -163,6 +192,7 @@ delete, modify or write anything in Docker-managed storage.
 - Prebuilt binaries for Linux and macOS (amd64, arm64), a verified
   `install.sh`, SHA-256 checksums and Sigstore signatures.
 
+[Unreleased]: https://github.com/HamzaGbada/orca/compare/v0.3.0...HEAD
 [0.3.0]: https://github.com/HamzaGbada/orca/releases/tag/v0.3.0
 [0.2.1]: https://github.com/HamzaGbada/orca/releases/tag/v0.2.1
 [0.2.0]: https://github.com/HamzaGbada/orca/releases/tag/v0.2.0

@@ -22,20 +22,6 @@ func planCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 	}
 }
 
-// gcCmd is the future home of garbage collection. This version can only
-// plan, so it requires --dry-run and never deletes anything.
-func gcCmd(fs *flag.FlagSet) func(context.Context, *env) error {
-	dryRun := fs.Bool("dry-run", false, "show the GC plan without changing anything (same as orca plan)")
-	details := fs.Bool("details", false, "list every candidate with its score and main reason")
-	goal := goalFlags(fs)
-	return func(ctx context.Context, e *env) error {
-		if !*dryRun {
-			return usageError{"this version of orca cannot delete anything: use orca gc --dry-run (or orca plan)"}
-		}
-		return runPlan(ctx, e, *details, goal)
-	}
-}
-
 // goalFlags registers the deletion-set flags; the returned function reads
 // them after parsing.
 func goalFlags(fs *flag.FlagSet) func() (gc.Goal, error) {
@@ -59,17 +45,30 @@ func goalFlags(fs *flag.FlagSet) func() (gc.Goal, error) {
 }
 
 func runPlan(ctx context.Context, e *env, details bool, goalOf func() (gc.Goal, error)) error {
-	goal, err := goalOf()
+	p, err := selectPlan(ctx, e, goalOf)
 	if err != nil {
 		return err
+	}
+	return showPlan(e, p, details)
+}
+
+// selectPlan analyzes Docker and computes the deletion set for the goal
+// flags; warnings go to stderr.
+func selectPlan(ctx context.Context, e *env, goalOf func() (gc.Goal, error)) (gc.Plan, error) {
+	goal, err := goalOf()
+	if err != nil {
+		return gc.Plan{}, err
 	}
 	a, err := e.svc.GC.Analyze(ctx)
 	if err != nil {
-		return err
+		return gc.Plan{}, err
 	}
 	a.Select(goal)
-	p := a.Plan
-	printWarnings(e, p.Warnings)
+	printWarnings(e, a.Plan.Warnings)
+	return a.Plan, nil
+}
+
+func showPlan(e *env, p gc.Plan, details bool) error {
 	if e.json {
 		return p.WriteJSON(e.stdout)
 	}
@@ -78,7 +77,7 @@ func runPlan(ctx context.Context, e *env, details bool, goalOf func() (gc.Goal, 
 	if details {
 		writePlanDetails(&b, p)
 	}
-	_, err = io.WriteString(e.stdout, b.String())
+	_, err := io.WriteString(e.stdout, b.String())
 	return err
 }
 

@@ -25,7 +25,7 @@ func mustNotConnect(t *testing.T) Connector {
 
 func run(connect Connector, args ...string) (code int, stdout, stderr string) {
 	var out, errOut bytes.Buffer
-	code = Run(context.Background(), args, &out, &errOut, connect)
+	code = Run(context.Background(), args, strings.NewReader(""), &out, &errOut, connect)
 	return code, out.String(), errOut.String()
 }
 
@@ -106,7 +106,7 @@ func TestRunInterrupted(t *testing.T) {
 	}
 
 	var out, errOut bytes.Buffer
-	if code := Run(ctx, []string{"info"}, &out, &errOut, connect); code != exitInterrupted {
+	if code := Run(ctx, []string{"info"}, strings.NewReader(""), &out, &errOut, connect); code != exitInterrupted {
 		t.Errorf("exit %d, want %d", code, exitInterrupted)
 	}
 }

@@ -3,8 +3,8 @@
 `orca plan` computes a **garbage-collection plan**: which Docker resources
 could be removed, how much disk that would free, which resources are
 protected or out of scope, and a plain-English reason for every decision.
-**It never changes anything.** This version of Orca has no code path that
-deletes, writes or modifies Docker data (see [Guarantees](#guarantees)).
+**It never changes anything.** Only `orca gc --interactive` and
+`orca gc --execute` delete, after you confirm ([§11](#11-executing-a-plan)).
 
 ```sh
 orca plan                      # the report
@@ -14,6 +14,9 @@ orca plan diff old.json new.json
 orca explain <resource>        # why is this a candidate, or protected, or kept?
 orca explain <resource> --why-not
 orca gc --dry-run              # same as orca plan
+orca gc --plan                 # write the deletion set to gc-plan-<time>.json
+orca gc --execute <plan>       # delete it, after you type DELETE <size>
+orca gc --interactive          # Delete? [y/N] per candidate, then delete the approved ones
 orca plan --free 20GB          # deletion set: free 20GB instead of reaching disk.target
 orca plan --all                # deletion set: every candidate the policy allows
 orca plan --include-review     # deletion set: REVIEW candidates too, after SAFE ones
@@ -292,7 +295,7 @@ set.
 | `format` | `orca.plan/v1`; readers refuse other versions |
 | `generated_at`, `inventory.collected_at` | snapshot time |
 | `inventory.snapshot` | hash of every resource's identity and state: same hash, same Docker state |
-| `daemon` | address, version, data root, storage driver |
+| `daemon` | `id` (the daemon's ID, stable across restarts), `address`, `version`, `data_root`, `storage_driver` |
 | `policy` | effective settings, including `types`, `projects` (deletion policy), `disk_target` and `max_deletion`, and `version` (hash): same hash, same policy |
 | `totals` | `safe`, `safe_and_review`, their `_exact` flags, shared-layer parts |
 | `kept` | counts of in-use resources by type |
@@ -307,18 +310,20 @@ after, and whether the Docker state and the policy are the same.
 
 ## 10. Guarantees
 
-- **Read-only.** Three tests enforce it for every command, `orca plan`
-  included:
-  - the Docker driver may call only allow-listed read-only API methods;
+- **Read-only**, except `orca gc --interactive` and `--execute`. Tests
+  enforce it for every other command, `orca plan` included:
+  - the Docker driver may call only allow-listed read-only API methods,
+    and the four removals in one file (`remove.go`);
   - the `engine.Engine` contract may only contain reviewed, read-only
     methods;
   - no source file may write, rename or remove files or run programs,
-    except `orca graph -o` writing your output file and `--open` starting
-    your browser.
+    except `orca graph -o` writing your output file, `--open` starting
+    your browser, and `orca gc --plan` creating its plan file.
 
-  See `tests/architecture_test.go` and `tests/readonly_test.go`. Deletion,
-  when `orca gc` gets it, goes through a separate contract that only the
-  executor can reach; `orca plan` can't ([ADR 0002](adr/0002-deletion-boundary.md)).
+  See `tests/architecture_test.go` and `tests/readonly_test.go`. Deletion
+  goes through a separate contract that only the executor can reach, which
+  only `orca gc --interactive` and `--execute` use; `orca plan` can't
+  ([ADR 0002](adr/0002-deletion-boundary.md)).
 - **Protected stays protected.** Protection is decided before
   reachability and heuristics, and nothing re-classifies it.
 - **No double counting.** Exclusive layers are counted per image; shared
@@ -327,3 +332,44 @@ after, and whether the Docker state and the policy are the same.
   shows the whole chain for any resource, including the exact root and path
   that keep it.
 - **Deterministic.** Same inventory and policy, same plan.
+
+## 11. Executing a plan
+
+`orca gc` has four modes; exactly one is required:
+
+| Mode | What it does |
+|---|---|
+| `--dry-run` | the plan, as `orca plan` (same goal flags) |
+| `--plan` | the plan, and its deletion set written to a new `gc-plan-<time>.json` in the current directory (mode 0600, never overwriting); nothing if the set is empty |
+| `--execute <plan>` | deletes the deletion set of a plan file, after you type `DELETE <size>` (the size the plan frees, as shown) |
+| `--interactive` | shows each candidate of the deletion set in deletion order and asks `Delete? [y/N]`; a candidate is kept without asking when something that must be removed before it was kept; then one `[y/N]` for everything approved, then one run |
+
+Both deleting modes:
+
+- **Need a terminal.** With stdin piped or redirected from a file, nothing
+  is deleted. There is no flag to skip the confirmation (automatic runs come
+  with the scheduler and its safety levels).
+- **Refuse a plan file before asking**: no deletion set, a set that fails the
+  [§8](#8-deletion-set) check (a hand-edited file), or a file made on another
+  daemon, data root or storage driver (`daemon.id`; files without it, made
+  by an older orca, are refused too: make a new one). A plan's age or Docker
+  changes since are no reason to refuse it: each resource is checked again.
+- **Re-validate each resource right before removing it**, against a fresh
+  look at Docker and the *current* configuration: one look before the
+  prompt, a new one whenever Docker reports an event that could change a
+  decision. A resource now in use, recreated, protected, riskier (SAFE →
+  REVIEW), no longer allowed by the deletion policy, or now needing
+  something removed first that the plan doesn't hold is SKIPPED as a race.
+  So is a container that is not stopped (`exited`, `created`, `dead`).
+- **Remove one resource per call, unforced**, in deletion order, and verify
+  it is gone. If a removal fails, what must wait for it is skipped and the
+  rest goes on. Ctrl-C stops before the next removal; the one in progress
+  finishes and is verified.
+- **Report every operation**: status, reason or error, and what it freed:
+  the builder's report for build cache, the change of the data root's free
+  space for the rest (local daemon only). `--json` writes the operations.
+  The command fails (exit 1) if any removal failed, and exits 130 when
+  interrupted.
+
+The audit log and the full post-execution report come later (Sprint 3,
+S3-019 and the GC report).

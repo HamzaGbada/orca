@@ -86,6 +86,9 @@ var allowedMutations = map[string]bool{
 	"internal/controller/cli/graph.go os.WriteFile": true,
 	// orca graph --open: starts the desktop's URL opener (xdg-open/open).
 	"internal/controller/cli/graph.go exec.Command": true,
+	// orca gc --plan: creates a new plan file in the current directory,
+	// never overwriting one.
+	"internal/controller/cli/gc.go os.OpenFile": true,
 }
 
 func TestNoFilesystemMutation(t *testing.T) {

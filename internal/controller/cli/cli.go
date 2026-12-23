@@ -100,9 +100,9 @@ type env struct {
 	in       *bufio.Reader
 	terminal bool
 	stdout   io.Writer
-	stderr io.Writer
-	json   bool
-	args   []string
+	stderr   io.Writer
+	json     bool
+	args     []string
 }
 
 var commands = []command{

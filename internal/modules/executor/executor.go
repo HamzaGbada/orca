@@ -92,7 +92,7 @@ const alreadyGone = "already removed by someone else"
 // made on another daemon (or data root, or storage driver). It takes the
 // first fresh look at Docker for that; Run calls it, and a caller may call
 // it first, e.g. before asking for confirmation: the look is then kept, and
-// what changes meanwhile is caught by the event watch.
+// taken again only if Docker reported a relevant change meanwhile.
 func (e *Executor) Check(ctx context.Context, p gc.Plan) error {
 	if p.Selection == nil {
 		return errors.New("the plan has no deletion set")
@@ -103,10 +103,8 @@ func (e *Executor) Check(ctx context.Context, p gc.Plan) error {
 	if _, err := operations(p); err != nil {
 		return err
 	}
-	if e.checker == nil {
-		if err := e.current(ctx); err != nil {
-			return fmt.Errorf("validation: %w", err)
-		}
+	if err := e.current(ctx); err != nil {
+		return fmt.Errorf("validation: %w", err)
 	}
 	if why := e.checker.RecheckDaemon(p.Daemon); why != "" {
 		return errors.New(why)

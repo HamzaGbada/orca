@@ -18,7 +18,7 @@ func main() {
 	// After the first signal, restore default handling so a second one
 	// terminates immediately.
 	context.AfterFunc(ctx, stop)
-	code := cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, bootstrap.Connect)
+	code := cli.Run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, bootstrap.Connect)
 	stop()
 	os.Exit(code)
 }

@@ -63,16 +63,6 @@ func TestPlanDiffErrors(t *testing.T) {
 	}
 }
 
-func TestGCRequiresDryRun(t *testing.T) {
-	connect := func(context.Context, Options) (*Services, error) {
-		return &Services{Close: func() error { return nil }}, nil // no GC service: planning would panic
-	}
-	code, _, stderr := run(connect, "gc")
-	if code != exitUsage || !strings.Contains(stderr, "cannot delete anything") {
-		t.Errorf("orca gc: exit %d, stderr %q", code, stderr)
-	}
-}
-
 func TestExplainNeedsAResource(t *testing.T) {
 	if code, _, stderr := run(mustNotConnect(t), "explain"); code != exitUsage || !strings.Contains(stderr, "expected <resource>") {
 		t.Errorf("exit %d, stderr %q", code, stderr)

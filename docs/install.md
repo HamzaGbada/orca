@@ -145,8 +145,9 @@ sudo orca report --config ~/.config/orca/config.yaml
 ```
 
 Under `sudo`, `$HOME` is root's, so pass `--config` explicitly if you use a
-configuration file. Orca only **reads** `/var/lib/docker`, and version 0.1
-cannot delete anything.
+configuration file. Orca only **reads** `/var/lib/docker`. Only
+`orca gc --interactive` and `orca gc --execute` delete, through the Docker
+API, after you confirm.
 
 **Configuration (optional).** Copy the example (also in the release archive)
 and edit it:

@@ -2,7 +2,10 @@
 
 Orca can inspect a Docker daemon on another machine: `orca report`,
 `volumes`, `graph` and every other command work the same way. One command
-talks to one daemon, and everything stays **read-only**.
+talks to one daemon, and everything stays **read-only**, except
+`orca gc --interactive` and `--execute`, which delete through that daemon's
+API after you confirm. Orca can't see a remote disk, so what a removal
+freed is known only for build cache (the builder's own report).
 
 ## Choosing the daemon
 

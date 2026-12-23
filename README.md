@@ -8,9 +8,11 @@ containers, volumes, build cache, logs), work out what is safe and worthwhile
 to reclaim, explain every decision, and reclaim space only through Docker's own
 APIs.
 
-> **Status: GC planner.** Orca computes an explained garbage-collection plan
-> (`orca plan`) but cannot delete, modify or write anything in
-> Docker-managed storage. Executing plans comes in a later version.
+> **Status: first deletion.** Orca computes an explained garbage-collection
+> plan (`orca plan`), and `orca gc` can carry out its deletion set after you
+> confirm: one candidate at a time (`--interactive`), or from a plan file you
+> reviewed (`--plan`, then `--execute <plan>`). Every other command is
+> read-only. There is no automatic deletion yet.
 
 ## Install
 
@@ -59,7 +61,8 @@ orca <command> [flags]
                                          [--format html|json|dot] [-o <file>] [--open]
   plan        GC plan: what could be reclaimed, what is protected, and why [--details]
   plan diff   Compare two saved plans          <old.json> <new.json>
-  gc          Same as plan with --dry-run (this version cannot delete)
+  gc          Garbage collection: --dry-run (same as plan), --plan (write a plan file),
+                                         --execute <plan> or --interactive (delete, after you confirm)
   explain     Why a resource is or is not a candidate   <resource> [--why-not]
   version     Print the Orca version
 
@@ -77,6 +80,9 @@ orca plan                               # what could be reclaimed, by class, wit
 orca plan --details                     # every candidate, its score and main reason
 orca explain postgres:16 --why-not      # why is this image (not) a candidate?
 orca plan --json > plan.json            # save a plan; compare later with orca plan diff
+orca gc --plan                          # write the deletion set to gc-plan-<time>.json to review
+orca gc --execute gc-plan-<time>.json   # delete it, after you type DELETE <size>
+orca gc --interactive                   # Delete? [y/N] for each candidate, then delete the approved ones
 orca report                             # what Docker uses and what could be reclaimed
 orca report --summary                   # the short version
 orca volumes --sort size                # every volume, largest first: kind, safety state, reason
@@ -155,10 +161,16 @@ this.
 ## Safety
 
 Orca never deletes files from `/var/lib/docker`. Filesystem access is read-only
-and used for measurement only. Every future destructive operation will go
-through Docker, BuildKit or containerd APIs, after a reviewable plan. The
-Docker driver is limited to read-only API calls, and a test enforces this
-(`tests/architecture_test.go`).
+and used for measurement only. Deletion goes through the Docker API only, one
+resource per call, never forced, and only from `orca gc --interactive` or
+`orca gc --execute`, after a confirmation typed on a terminal. Right before
+each removal Orca looks at Docker again and skips what changed since the
+plan (now in use, recreated, protected, or no longer allowed by your current
+configuration); it removes only stopped containers, and verifies each
+removal. A plan file made on another Docker daemon is refused. Tests enforce
+that every other command is read-only, and that only the executor can reach
+the removal calls (`tests/architecture_test.go`,
+[ADR 0002](docs/adr/0002-deletion-boundary.md)).
 
 ## Documentation
 
