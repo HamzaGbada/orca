@@ -365,11 +365,16 @@ Both deleting modes:
   it is gone. If a removal fails, what must wait for it is skipped and the
   rest goes on. Ctrl-C stops before the next removal; the one in progress
   finishes and is verified.
-- **Report every operation**: status, reason or error, and what it freed:
-  the builder's report for build cache, the change of the data root's free
-  space for the rest (local daemon only). `--json` writes the operations.
-  The command fails (exit 1) if any removal failed, and exits 130 when
-  interrupted.
+- **End with the GC report**: the data root's used and free space before
+  and after the run (local daemon only), what was deleted and recovered by
+  type (images, containers, build cache, volumes), the total, and the
+  failed, skipped, aborted and protected counts; then the operations that
+  did not complete, each with its reason or error. What a removal freed is
+  measured: the builder's report for build cache, the change of the data
+  root's free space for the rest. `--json` writes
+  `{"report": {...}, "operations": [...]}`, every operation included. The
+  command fails (exit 1) if any removal failed, and exits 130 when
+  interrupted (the report is still written).
 
 ### Audit log
 
@@ -384,7 +389,7 @@ each line synced to disk before the run goes on:
 | `run` | before the first operation | `run_id`, `timestamp`, `orca_version`, `mode` (`execute`, `interactive`), `plan_file`, `plan` (`generated_at`, `snapshot`, `policy_version`, `daemon`, `goal`), `operations` |
 | `start` | right before a removal call | `timestamp`, `id`, `operation`, `resource`, `name` |
 | `operation` | when an operation ends, whatever its status | `timestamp`, `id`, `operation` (`remove_image`…), `type`, `resource` (the Docker ID), `name`, `size` (the plan's estimate), `score`, `reason` (why the plan chose it), `status`, `recovered`, `recovered_from`, `why` (skipped or aborted), `race`, `error`, `snapshot` |
-| `end` | after the last operation | `timestamp`, `completed`, `skipped`, `failed`, `aborted`, `recovered` (measured bytes) |
+| `end` | after the last operation | `timestamp` and the GC report: `started_at`, `ended_at`, `before` and `after` (`used`, `free`; absent when not measured), `deleted` and `recovered_by_type` (by type), `recovered` (measured bytes), `unmeasured`, `completed`, `skipped`, `failed`, `aborted`, `protected` |
 
 A `start` without its `operation` record means the run stopped during that
 removal call (a crash); a missing `end`, that it stopped before the end.
@@ -395,5 +400,4 @@ as if interrupted: no removal call is made without its `start` record, the
 remaining operations are ABORTED, and the command fails.
 
 A refused or cancelled run (wrong confirmation, plan from another daemon)
-writes no log: nothing was attempted. The full post-execution report comes
-later (the GC report).
+writes no log: nothing was attempted.

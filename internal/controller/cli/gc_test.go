@@ -22,6 +22,7 @@ type fakeExecutor struct {
 	checkErr error
 	ops      []executor.Operation
 	runErr   error
+	report   executor.Report
 	onRun    func()
 	checked  bool
 	ran      *gc.Plan
@@ -29,6 +30,24 @@ type fakeExecutor struct {
 }
 
 func (f *fakeExecutor) Log() string { return "/state/orca/history/gc-run-1.jsonl" }
+
+// Report is the test's report, with the counts of its operations.
+func (f *fakeExecutor) Report() executor.Report {
+	r := f.report
+	for _, op := range f.ops {
+		switch op.Status {
+		case executor.Completed:
+			r.Completed++
+		case executor.Failed:
+			r.Failed++
+		case executor.Skipped:
+			r.Skipped++
+		case executor.Aborted:
+			r.Aborted++
+		}
+	}
+	return r
+}
 
 func (f *fakeExecutor) Check(context.Context, gc.Plan) error { f.checked = true; return f.checkErr }
 func (f *fakeExecutor) Run(_ context.Context, p gc.Plan) ([]executor.Operation, error) {
@@ -137,6 +156,10 @@ func TestGCExecute(t *testing.T) {
 		completed("old-name", 250),
 		{ResourceType: gc.Image, Name: "img-name", Status: executor.Skipped, Race: true, Reason: "changed since the plan: now in use"},
 		{ResourceType: gc.Volume, Name: "vol-name", Status: executor.Completed},
+	}, report: executor.Report{
+		Before: &executor.DiskUsage{Used: 5000, Free: 1000}, After: &executor.DiskUsage{Used: 4750, Free: 1250},
+		Deleted:         map[gc.Type]int{gc.Container: 1, gc.Volume: 1},
+		RecoveredByType: map[gc.Type]int64{gc.Container: 250}, Recovered: 250, Unmeasured: 1, Protected: 2,
 	}}
 	made := 0
 	code, stdout, stderr := runIn(withExecutor(x, &made), "DELETE 300B\n", "gc", "--execute", path)
@@ -157,19 +180,42 @@ func TestGCExecute(t *testing.T) {
 			t.Errorf("stderr lacks %q:\n%s", want, stderr)
 		}
 	}
-	for _, want := range []string{"COMPLETED", "freed 250B (free-space change)", "changed since the plan: now in use",
-		"removed; freed space not measured", "Removed 2 of 3, freed 250B (not measured for 1); 1 skipped."} {
+	for _, want := range []string{
+		"ORCA GC REPORT", "Before:\n  Used:         5kB\n  Free:         1kB",
+		"Deleted:\n  Images:       0\n  Containers:   1\n  Build cache:  0\n  Volumes:      1",
+		"Recovered:\n  Images:       0B\n  Containers:   250B\n  Build cache:  0B\n  Volumes:      0B",
+		"Total:\n  250B, and 1 removal(s) not measured", "After:\n  Used:         4.75kB\n  Free:         1.25kB",
+		"Failed:     0\nSkipped:    1\nProtected:  2 (never touched)",
+		"Not completed:", "SKIPPED   image   img-name   changed since the plan: now in use",
+	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
 		}
 	}
+	// Completed operations are in the report's counts, not listed; no
+	// Aborted line when nothing was aborted.
+	if strings.Contains(stdout, "old-name") || strings.Contains(stdout, "Aborted:") {
+		t.Errorf("stdout:\n%s", stdout)
+	}
 
-	// --json writes the operations.
-	x = &fakeExecutor{ops: []executor.Operation{completed("old-name", 250)}}
+	// --json writes the report and every operation.
+	x = &fakeExecutor{ops: []executor.Operation{completed("old-name", 250)},
+		report: executor.Report{Recovered: 250, Deleted: map[gc.Type]int{gc.Container: 1}}}
 	_, stdout, _ = runIn(withExecutor(x, &made), "DELETE 300B\n", "gc", "--execute", path, "--json")
-	var ops []executor.Operation
-	if err := json.Unmarshal([]byte(stdout), &ops); err != nil || len(ops) != 1 || *ops[0].Freed != 250 {
-		t.Errorf("JSON %v %+v:\n%s", err, ops, stdout)
+	var out struct {
+		Report     executor.Report      `json:"report"`
+		Operations []executor.Operation `json:"operations"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &out); err != nil || len(out.Operations) != 1 || *out.Operations[0].Freed != 250 ||
+		out.Report.Recovered != 250 || out.Report.Completed != 1 || out.Report.Deleted[gc.Container] != 1 {
+		t.Errorf("JSON %v %+v:\n%s", err, out, stdout)
+	}
+
+	// Everything completed, disk not measured: no list.
+	x = &fakeExecutor{ops: []executor.Operation{completed("old-name", 250)}}
+	_, stdout, _ = runIn(withExecutor(x, &made), "DELETE 300B\n", "gc", "--execute", path)
+	if !strings.Contains(stdout, "Before:\n  not measured") || !strings.Contains(stdout, "After:\n  not measured") || strings.Contains(stdout, "Not completed") {
+		t.Errorf("stdout:\n%s", stdout)
 	}
 }
 
@@ -241,7 +287,7 @@ func TestGCExecuteReportsFailures(t *testing.T) {
 	if code != exitError || !strings.Contains(stderr, "1 of 2 removals failed") {
 		t.Errorf("exit %d, stderr %q", code, stderr)
 	}
-	if !strings.Contains(stdout, "image is being used by a container") || !strings.Contains(stdout, "; 1 failed.") {
+	if !strings.Contains(stdout, "image is being used by a container") || !strings.Contains(stdout, "Failed:     1") {
 		t.Errorf("stdout:\n%s", stdout)
 	}
 }
@@ -369,7 +415,7 @@ func TestGCExecuteInterrupted(t *testing.T) {
 	made := 0
 	var out, errOut bytes.Buffer
 	code := Run(ctx, []string{"gc", "--execute", writeGCPlan(t, gcPlan())}, strings.NewReader("DELETE 300B\n"), &out, &errOut, withExecutor(x, &made))
-	if code != exitInterrupted || !strings.Contains(out.String(), "the run was stopped") || !strings.Contains(out.String(), "; 1 aborted.") {
+	if code != exitInterrupted || !strings.Contains(out.String(), "the run was stopped") || !strings.Contains(out.String(), "Aborted:    1") {
 		t.Errorf("exit %d, stdout:\n%s", code, out.String())
 	}
 }

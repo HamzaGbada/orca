@@ -7,6 +7,23 @@ change CLI output and JSON fields.
 
 ## [Unreleased]
 
+### Added
+
+- **GC report** after `orca gc --execute` and `--interactive`: the data
+  root's used and free space before and after the run (local daemon), what
+  was deleted and recovered by type, the total, and the failed, skipped,
+  aborted and protected counts, then only the operations that did not
+  complete, with their reason or error. The audit log's `end` record holds
+  the same report (its v0.4.0 fields are unchanged).
+
+### Changed
+
+- `orca gc --execute/--interactive --json` writes
+  `{"report": {...}, "operations": [...]}` instead of an array of
+  operations.
+- The per-operation table after a run is replaced by the GC report; every
+  operation is still in `--json` and the audit log.
+
 ## [0.4.0] - 2026-12-23
 
 Policy engine, deletion set and the first deletion (Sprint 3). Only

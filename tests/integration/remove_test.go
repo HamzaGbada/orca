@@ -289,6 +289,18 @@ func TestExecutorEndToEndOnRealDocker(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkAuditLog(t, x.Log(), filepath.Join(state, "orca", "history"), len(ops))
+	r := x.Report()
+	var freed int64
+	for _, op := range ops {
+		if op.Freed != nil {
+			freed += *op.Freed
+		}
+	}
+	if r.Completed != len(ops) || r.Recovered != freed || r.Before == nil || r.After == nil ||
+		r.Deleted[gc.Image] != 1 || r.Deleted[gc.Container] != 1 || r.Deleted[gc.Volume] != 1 {
+		t.Errorf("report %+v, before %v after %v", r, r.Before, r.After)
+	}
+	t.Logf("report: before %+v after %+v, recovered %d, protected %d", *r.Before, *r.After, r.Recovered, r.Protected)
 	for _, op := range ops {
 		freed := "not measured"
 		if op.Freed != nil {

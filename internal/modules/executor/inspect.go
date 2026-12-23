@@ -110,7 +110,7 @@ type fsDisk struct {
 	root string
 }
 
-func (d fsDisk) Free(ctx context.Context) (int64, error) {
+func (d fsDisk) Usage(ctx context.Context) (DiskUsage, error) {
 	c, err := d.m.Capacity(ctx, d.root)
-	return c.AvailBytes, err
+	return DiskUsage{Used: c.UsedBytes, Free: c.AvailBytes}, err
 }

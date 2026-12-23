@@ -262,20 +262,25 @@ func writeDeletionList(w io.Writer, p gc.Plan) {
 	fmt.Fprintf(w, "  %d to delete, freeing %s.\n", len(p.Selection.Candidates), atLeast(p.Selection.Recovered, p.Selection.RecoveredExact))
 }
 
-// runDeletion runs the executor and reports every operation and where the
-// audit log is. A failed removal or audit log makes the command fail; an
-// interrupted run exits as interrupted.
+// runDeletion runs the executor and shows the GC report, the operations
+// that did not complete, and where the audit log is. A failed removal or
+// audit log makes the command fail; an interrupted run exits as
+// interrupted.
 func runDeletion(ctx context.Context, e *env, ex Executor, p gc.Plan) error {
 	ops, runErr := ex.Run(ctx, p)
 	if ops == nil {
 		return runErr
 	}
+	r := ex.Report()
 	if e.json {
-		if err := writeJSON(e.stdout, ops); err != nil {
+		if err := writeJSON(e.stdout, struct {
+			Report     executor.Report      `json:"report"`
+			Operations []executor.Operation `json:"operations"`
+		}{r, ops}); err != nil {
 			return err
 		}
 	} else {
-		writeOperations(e.stdout, ops)
+		writeReport(e.stdout, r, ops)
 	}
 	fmt.Fprintf(e.stderr, "Audit log: %s\n", ex.Log())
 	if runErr != nil {
@@ -284,48 +289,65 @@ func runDeletion(ctx context.Context, e *env, ex Executor, p gc.Plan) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	failed := 0
-	for _, op := range ops {
-		if op.Status == executor.Failed {
-			failed++
-		}
-	}
-	if failed > 0 {
-		return fmt.Errorf("%d of %d removals failed", failed, len(ops))
+	if r.Failed > 0 {
+		return fmt.Errorf("%d of %d removals failed", r.Failed, len(ops))
 	}
 	return nil
 }
 
-func writeOperations(w io.Writer, ops []executor.Operation) {
-	t := newTable(w)
-	fmt.Fprintln(t, "STATUS\tTYPE\tNAME\tRESULT")
-	count := map[executor.Status]int{}
-	var freed int64
-	unmeasured := 0
-	for _, op := range ops {
-		count[op.Status]++
-		result := op.Reason
-		switch {
-		case op.Error != "":
-			result = op.Error
-		case op.Status == executor.Completed && op.Freed != nil:
-			freed += *op.Freed
-			result = fmt.Sprintf("freed %s (%s)", size(*op.Freed), op.FreedFrom)
-		case op.Status == executor.Completed:
-			unmeasured++
-			result = "removed; freed space not measured"
+// reportTypes are the report's rows, in the guide's order.
+var reportTypes = []struct {
+	t     gc.Type
+	label string
+}{{gc.Image, "Images"}, {gc.Container, "Containers"}, {gc.BuildCache, "Build cache"}, {gc.Volume, "Volumes"}}
+
+// writeReport writes the GC report, then the operations that did not
+// complete with their reason or error.
+func writeReport(w io.Writer, r executor.Report, ops []executor.Operation) {
+	disk := func(title string, u *executor.DiskUsage) {
+		if u == nil {
+			fmt.Fprintf(w, "%s\n  not measured\n", title)
+			return
 		}
-		fmt.Fprintf(t, "%s\t%s\t%s\t%s\n", op.Status, typeNames[op.ResourceType][0], op.Name, result)
+		fmt.Fprintf(w, "%s\n  %-13s %s\n  %-13s %s\n", title, "Used:", size(u.Used), "Free:", size(u.Free))
+	}
+	fmt.Fprintf(w, "ORCA GC REPORT\n%s\n", rule)
+	disk("Before:", r.Before)
+	fmt.Fprintln(w, "\nDeleted:")
+	for _, rt := range reportTypes {
+		fmt.Fprintf(w, "  %-13s %d\n", rt.label+":", r.Deleted[rt.t])
+	}
+	fmt.Fprintln(w, "\nRecovered:")
+	for _, rt := range reportTypes {
+		fmt.Fprintf(w, "  %-13s %s\n", rt.label+":", size(r.RecoveredByType[rt.t]))
+	}
+	total := size(r.Recovered)
+	if r.Unmeasured > 0 {
+		total += fmt.Sprintf(", and %d removal(s) not measured", r.Unmeasured)
+	}
+	fmt.Fprintf(w, "\nTotal:\n  %s\n\n", total)
+	disk("After:", r.After)
+	fmt.Fprintf(w, "\n%-11s %d\n%-11s %d\n", "Failed:", r.Failed, "Skipped:", r.Skipped)
+	if r.Aborted > 0 {
+		fmt.Fprintf(w, "%-11s %d\n", "Aborted:", r.Aborted)
+	}
+	fmt.Fprintf(w, "%-11s %d (never touched)\n", "Protected:", r.Protected)
+
+	if r.Completed == len(ops) {
+		return
+	}
+	fmt.Fprintln(w, "\nNot completed:")
+	t := newTable(w)
+	fmt.Fprintln(t, "  STATUS\tTYPE\tNAME\tWHY")
+	for _, op := range ops {
+		if op.Status == executor.Completed {
+			continue
+		}
+		why := op.Reason
+		if op.Error != "" {
+			why = op.Error
+		}
+		fmt.Fprintf(t, "  %s\t%s\t%s\t%s\n", op.Status, typeNames[op.ResourceType][0], op.Name, why)
 	}
 	t.Flush()
-	line := fmt.Sprintf("\nRemoved %d of %d, freed %s", count[executor.Completed], len(ops), size(freed))
-	if unmeasured > 0 {
-		line += fmt.Sprintf(" (not measured for %d)", unmeasured)
-	}
-	for _, st := range []executor.Status{executor.Skipped, executor.Failed, executor.Aborted} {
-		if count[st] > 0 {
-			line += fmt.Sprintf("; %d %s", count[st], strings.ToLower(string(st)))
-		}
-	}
-	fmt.Fprintln(w, line+".")
 }

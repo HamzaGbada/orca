@@ -69,14 +69,12 @@ type operationRecord struct {
 	Snapshot      *Snapshot `json:"snapshot,omitempty"`
 }
 
+// endRecord holds the run's report (Report): its completed, skipped,
+// failed, aborted and recovered fields are those of v0.4.0's end record.
 type endRecord struct {
 	Record    string    `json:"record"` // "end"
 	Timestamp time.Time `json:"timestamp"`
-	Completed int       `json:"completed"`
-	Skipped   int       `json:"skipped"`
-	Failed    int       `json:"failed"`
-	Aborted   int       `json:"aborted"`
-	Recovered int64     `json:"recovered"` // measured bytes, completed operations only
+	Report
 }
 
 // write appends a record to the audit log. After a failed write nothing
@@ -109,22 +107,6 @@ func (e *Executor) writeOperation(op *Operation, c gc.Candidate) {
 		Recovered: op.Freed, RecoveredFrom: op.FreedFrom, Why: op.Reason, Race: op.Race, Error: op.Error, Snapshot: op.Snapshot})
 }
 
-func (e *Executor) writeEnd(ops []*Operation) {
-	r := endRecord{Record: "end", Timestamp: e.now()}
-	for _, op := range ops {
-		switch op.Status {
-		case Completed:
-			r.Completed++
-			if op.Freed != nil {
-				r.Recovered += *op.Freed
-			}
-		case Skipped:
-			r.Skipped++
-		case Failed:
-			r.Failed++
-		case Aborted:
-			r.Aborted++
-		}
-	}
-	e.write(r)
+func (e *Executor) writeEnd() {
+	e.write(endRecord{Record: "end", Timestamp: e.now(), Report: e.report})
 }

@@ -27,6 +27,7 @@ type fakeDocker struct {
 	onCall     func(call string)
 
 	free      int64 // the disk's free bytes: a removal frees the resource's Size
+	used      int64
 	freeErr   error
 	clock     time.Time // the daemon's clock, advanced by tick
 	log       []engine.Event
@@ -135,6 +136,7 @@ func (d *fakeDocker) remove(ctx context.Context, kind, id string) error {
 	}
 	if !d.stays[id] {
 		d.free += d.live[id].Size
+		d.used -= d.live[id].Size
 		delete(d.live, id)
 		switch kind { // what Docker logs for a removal
 		case "rmi":
@@ -165,7 +167,12 @@ func (d *fakeDocker) RemoveBuildCache(ctx context.Context, id string) (int64, er
 	return size, d.remove(ctx, "cache-rm", id)
 }
 
-func (d *fakeDocker) Free(context.Context) (int64, error) { return d.free, d.freeErr }
+func (d *fakeDocker) Usage(ctx context.Context) (DiskUsage, error) {
+	if err := ctx.Err(); err != nil {
+		return DiskUsage{}, err
+	}
+	return DiskUsage{Used: d.used, Free: d.free}, d.freeErr
+}
 
 func (d *fakeDocker) removals() []string {
 	var out []string

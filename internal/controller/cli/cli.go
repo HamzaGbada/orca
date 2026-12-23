@@ -57,11 +57,13 @@ type Services struct {
 }
 
 // Executor runs a deletion set (executor.Executor): Check refuses a plan
-// before anything is touched, Run deletes, Log locates the run's audit log.
+// before anything is touched, Run deletes, Log locates the run's audit log,
+// Report is the run's GC report.
 type Executor interface {
 	Check(ctx context.Context, p gc.Plan) error
 	Run(ctx context.Context, p gc.Plan) ([]executor.Operation, error)
 	Log() string
+	Report() executor.Report
 }
 
 // Options are the connection settings common to every command.

@@ -49,9 +49,16 @@ type Events interface {
 	Events(ctx context.Context, since, until time.Time) ([]engine.Event, error)
 }
 
-// Disk reads the free bytes of the filesystem holding Docker's data.
+// Disk reads the space of the filesystem holding Docker's data.
 type Disk interface {
-	Free(ctx context.Context) (int64, error)
+	Usage(ctx context.Context) (DiskUsage, error)
+}
+
+// DiskUsage is the used and free bytes of a filesystem; free is what an
+// unprivileged user can still write, as df shows it.
+type DiskUsage struct {
+	Used int64 `json:"used"`
+	Free int64 `json:"free"`
 }
 
 // Executor runs a deletion set. It is the only holder of a Remover. Use a
@@ -70,6 +77,7 @@ type Executor struct {
 	runID  string
 	log    journal.Journal
 	logErr error
+	report Report
 
 	// The current fresh look at Docker, and the window of events already
 	// known not to change it: everything up to since, on the daemon's
@@ -174,13 +182,15 @@ func (e *Executor) Run(ctx context.Context, p gc.Plan) ([]Operation, error) {
 		return nil, fmt.Errorf("audit log %s: %w: nothing was deleted", e.log.Path(), e.logErr)
 	}
 
+	started, before := e.now(), e.usage(ctx)
 	byID := make(map[string]*Operation, len(ops))
 	for _, op := range ops {
 		byID[op.ID] = op
 		e.run(ctx, op, cands[op.ResourceID], byID)
 		e.writeOperation(op, cands[op.ResourceID])
 	}
-	e.writeEnd(ops)
+	e.report = newReport(p, ops, started, e.now(), before, e.usage(ctx))
+	e.writeEnd()
 	if err := e.log.Close(); err != nil && e.logErr == nil {
 		e.logErr = err
 	}
@@ -401,8 +411,8 @@ func (e *Executor) free(ctx context.Context) (int64, bool) {
 	if e.disk == nil {
 		return 0, false
 	}
-	n, err := e.disk.Free(ctx)
-	return n, err == nil
+	u, err := e.disk.Usage(ctx)
+	return u.Free, err == nil
 }
 
 // recordFreed sets what a completed removal freed: the builder's own count

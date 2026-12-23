@@ -979,3 +979,91 @@ Released version at the time: v0.3.0 (tag); under `[Unreleased]`.
 - Then S3-020 (continue/abort-on-error policy) and step 75 (retries).
 - Open: the shared build-cache estimate (Part 7); S3-014's size policy;
   steps 64–65; S3-005, S3-015, S3-016.
+
+## Part 10: GC report (step 73) (2026-12-23)
+
+Released version at the time: v0.4.0 (tag, published; it contains Parts 1
+to 9). This part is under `[Unreleased]`.
+
+### Decisions (made with the user)
+
+- **Text output: the report, then the exceptions.** The guide's ORCA GC
+  REPORT, then only the operations that did not complete, with their
+  reason or error. Every operation stays in `--json` and the audit log.
+- **`--json` becomes `{"report": {...}, "operations": [...]}`** (v0.4.0 wrote
+  an array of operations; allowed before 1.0, noted under Changed). The
+  audit log's `end` record holds the same report.
+
+### Implemented
+
+- **Executor** (`report.go`): `Report`: `started_at`, `ended_at`, `before`
+  and `after` (`DiskUsage`: used, free; nil when not measured), `deleted`
+  and `recovered_by_type` by type, `recovered` (total of the measured
+  `Operation.Freed`), `unmeasured`, `completed`, `failed`, `skipped`,
+  `aborted`, `protected` (the plan's PROTECTED resources). Built at the end
+  of `Run` (disk read before the first operation and after the last; the
+  reading ignores a cancelled run, so an interrupted run still has its
+  "after"). `Executor.Report()`.
+  - `Disk` now returns `DiskUsage` (used and free) instead of free bytes
+    only; `fsDisk` maps `Capacity.UsedBytes`/`AvailBytes`.
+  - The audit `end` record embeds the report; its v0.4.0 fields
+    (`completed`, `skipped`, `failed`, `aborted`, `recovered` as total
+    bytes) keep their names and meaning, the new ones are added.
+- **CLI**: `writeReport` (Before, Deleted and Recovered by type in the
+  guide's order: images, containers, build cache, volumes; Total, with the
+  count of unmeasured removals; After; Failed, Skipped, Aborted when any,
+  Protected), then "Not completed:" (status, type, name, why). Exit status
+  from the report's failed count. `cli.Executor` gained `Report()`.
+- Docs: `docs/gc-planning.md` §11 (report bullet, `end` record fields),
+  `CHANGELOG.md` [Unreleased] (Added, Changed).
+
+### Deviations and limitations
+
+- The guide's "Recovered" lines are the measured amounts. For images,
+  containers and volumes that is the free-space change around each removal,
+  so other writes to the disk meanwhile show up in it; "Before" and "After"
+  are the whole filesystem's figures.
+- "Protected" counts the plan's PROTECTED resources (not EXTERNAL ones, nor
+  in-use resources).
+
+### Verification
+
+- Unit: `TestRunReport` (disk before/after, deleted and recovered by type,
+  builder figure for build cache, counts, protected only for PROTECTED, the
+  `end` record), `TestRunReportWithoutDisk` (remote daemon; failed reading),
+  `TestRunReportAfterAnInterrupt` (the fake disk now honours cancellation)
+  (executor); `TestGCExecute` (report text, exceptions only, `--json`
+  object, "not measured"), `TestGCExecuteReportsFailures`,
+  `TestGCExecuteInterrupted` (CLI).
+- **Reference host, Docker 29.2.1**: `TestExecutorEndToEndOnRealDocker`
+  checks the real report: 3 completed (1 image, 1 container, 1 volume),
+  `recovered` = the sum of the operations' measured bytes (135 168), and the
+  disk's free space after minus before is exactly that; 41 protected
+  resources on the host. No `orca-it-*` resource left.
+- **Mutation checks**: 13 rules broken on purpose, 12 caught at first; the
+  survivor ("protected" counting everything not SAFE) passed because the
+  test plan had no REVIEW or EXTERNAL resource; it has both now, and the
+  mutation is caught: 13 of 13.
+
+| Mutation | Caught by |
+|---|---|
+| deleted not counted / recovered by type missing (2) | TestRunReport |
+| unmeasured not counted | TestRunReportWithoutDisk |
+| protected miscounted | TestRunReport (after the fix) |
+| disk not read after an interrupt | TestRunReportAfterAnInterrupt |
+| "after" is the "before" reading | TestRunReport, TestRunReportAfterAnInterrupt |
+| end record without the report | TestRunReport, TestRunWritesTheAuditLog |
+| completed operations listed / aborted line always shown / unmeasured hidden (3) | TestGCExecute |
+| JSON stays an array | TestGCExecute |
+| failed removals exit 0 / errors not shown (2) | TestGCExecuteReportsFailures |
+
+- Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`, integration tests: all pass.
+
+### Next
+
+- Step 74 (S3-020): partial-failure policy: continue-on-error (today's
+  behaviour) or abort-on-error, configurable.
+- Step 75: retries (attempts, retryable vs not, backoff, final state).
+- Open: the shared build-cache estimate (Part 7); S3-014's size policy;
+  steps 64–65; S3-005, S3-015, S3-016.
