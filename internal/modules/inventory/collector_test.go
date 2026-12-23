@@ -44,7 +44,7 @@ type fakeEngine struct {
 }
 
 func (f *fakeEngine) Info(context.Context) (engine.DaemonInfo, error) {
-	return engine.DaemonInfo{Host: f.host, ServerVersion: "29.2.1", StorageDriver: "overlay2", DataRoot: "/var/lib/docker",
+	return engine.DaemonInfo{ID: "daemon-1", Host: f.host, ServerVersion: "29.2.1", StorageDriver: "overlay2", DataRoot: "/var/lib/docker",
 		SystemTime: t0.Add(3 * time.Second)}, nil // the daemon's clock differs from Orca's
 }
 
@@ -163,6 +163,9 @@ func TestCollect(t *testing.T) {
 	}
 	if !inv.Consistent || inv.Attempts != 1 || len(inv.Warnings) != 0 {
 		t.Errorf("consistent=%t attempts=%d warnings=%v", inv.Consistent, inv.Attempts, inv.Warnings)
+	}
+	if inv.Host.ID != "daemon-1" {
+		t.Errorf("daemon ID = %q", inv.Host.ID)
 	}
 	if !inv.DaemonTime.Equal(t0.Add(3 * time.Second)) {
 		t.Errorf("daemon time = %v, want the daemon's own clock", inv.DaemonTime)

@@ -8,6 +8,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
 	"github.com/HamzaGbada/orca/internal/modules/discovery"
+	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/inventory"
 	"github.com/HamzaGbada/orca/internal/modules/layers"
@@ -46,9 +48,18 @@ type Services struct {
 	Storage   *storage.Service
 	Inventory *inventory.Collector
 	GC        *gc.Service
+	// NewExecutor returns an executor for one deleting run of orca gc.
+	NewExecutor func(ctx context.Context) (Executor, error)
 	// ConfigSource is the configuration file in use, "" for defaults.
 	ConfigSource string
 	Close        func() error
+}
+
+// Executor runs a deletion set (executor.Executor): Check refuses a plan
+// before anything is touched, Run deletes.
+type Executor interface {
+	Check(ctx context.Context, p gc.Plan) error
+	Run(ctx context.Context, p gc.Plan) ([]executor.Operation, error)
 }
 
 // Options are the connection settings common to every command.
@@ -83,8 +94,12 @@ type command struct {
 }
 
 type env struct {
-	svc    *Services
-	stdout io.Writer
+	svc *Services
+	// in reads answers to confirmation prompts; terminal is whether it is
+	// a terminal: deleting commands ask only there.
+	in       *bufio.Reader
+	terminal bool
+	stdout   io.Writer
 	stderr io.Writer
 	json   bool
 	args   []string
@@ -104,13 +119,13 @@ var commands = []command{
 	{name: "plan", summary: "Show the GC plan: what could be reclaimed and why (dry-run)", flags: planCmd},
 	{name: "plan diff", summary: "Compare two saved plans (orca plan --json > file)", flags: planDiffCmd,
 		args: []string{"<old.json>", "<new.json>"}, offline: true},
-	{name: "gc", summary: "Garbage collection; this version only supports --dry-run", flags: gcCmd},
+	{name: "gc", summary: "Garbage collection: --dry-run, --plan, --execute <plan> or --interactive", flags: gcCmd},
 	{name: "explain", summary: "Explain why a resource is or is not a GC candidate", flags: explainCmd, args: []string{"<resource>"}},
 }
 
 // Run executes the command line args (without the program name) and returns
-// the process exit code.
-func Run(ctx context.Context, args []string, stdout, stderr io.Writer, connect Connector) int {
+// the process exit code. stdin is read only for confirmations.
+func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, connect Connector) int {
 	if len(args) == 0 {
 		usage(stderr)
 		return exitUsage
@@ -178,7 +193,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, connect C
 		return exitUsage
 	}
 
-	e := &env{stdout: stdout, stderr: stderr, json: *asJSON, args: positional}
+	e := &env{in: bufio.NewReader(stdin), terminal: isTerminal(stdin), stdout: stdout, stderr: stderr, json: *asJSON, args: positional}
 	if !cmd.offline {
 		svc, err := connect(ctx, Options{Host: *host, Timeout: *timeout, ConfigPath: *configPath, Overrides: overrides})
 		if err != nil {
@@ -220,7 +235,8 @@ func (e usageError) Error() string { return e.msg }
 func usage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: orca <command> [flags]")
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Orca inspects Docker storage. Every command is read-only.")
+	fmt.Fprintln(w, "Orca inspects Docker storage. Every command is read-only, except orca gc")
+	fmt.Fprintln(w, "--interactive and --execute, which delete only after you confirm.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Commands:")
 	for _, c := range commands {

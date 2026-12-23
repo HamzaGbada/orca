@@ -142,7 +142,7 @@ func (f *fixture) build() inventory.Inventory {
 	}
 	inv := inventory.Inventory{
 		CollectedAt: now, Consistent: true, LayerSizes: "layerdb",
-		Host:       inventory.Host{Address: "unix:///var/run/docker.sock", ServerVersion: "29.2.1", DataRoot: "/var/lib/docker", StorageDriver: "overlay2", ContainerdStore: f.containerd},
+		Host:       inventory.Host{ID: "daemon-1", Address: "unix:///var/run/docker.sock", ServerVersion: "29.2.1", DataRoot: "/var/lib/docker", StorageDriver: "overlay2", ContainerdStore: f.containerd},
 		Containers: f.containers,
 		Layers:     idx.All(),
 		BuildCache: f.cache,

@@ -285,3 +285,29 @@ func atLeastText(b int64, exact bool) string {
 	}
 	return "at least " + sizeText(b)
 }
+
+// Subset returns the plan with its deletion set narrowed to ids, which keep
+// their deletion order (orca gc --interactive: the candidates approved one
+// by one). What it frees is recounted as a lower bound: the sum of what each
+// frees alone, without the layers they share. Plan.CheckOrder still applies:
+// a candidate needs everything in its remove_first.
+func (p Plan) Subset(ids []string) Plan {
+	s := *p.Selection
+	keep := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		keep[id] = true
+	}
+	s.Candidates, s.Recovered, s.RecoveredExact, s.DiskAfter = nil, 0, false, nil
+	for _, c := range p.Candidates {
+		if keep[c.ID] {
+			s.Recovered += c.ReclaimableSize
+		}
+	}
+	for _, id := range p.Selection.Candidates {
+		if keep[id] {
+			s.Candidates = append(s.Candidates, id)
+		}
+	}
+	p.Selection = &s
+	return p
+}

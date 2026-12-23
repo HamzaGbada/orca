@@ -125,6 +125,7 @@ func (c *Client) Info(ctx context.Context) (engine.DaemonInfo, error) {
 
 	i := res.Info
 	return engine.DaemonInfo{
+		ID:            i.ID,
 		Host:          c.host,
 		ServerVersion: i.ServerVersion,
 		APIVersion:    c.api.ClientVersion(),

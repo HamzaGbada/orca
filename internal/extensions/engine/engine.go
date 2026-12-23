@@ -70,6 +70,8 @@ type Engine interface {
 
 // DaemonInfo describes the connected daemon.
 type DaemonInfo struct {
+	// ID identifies the daemon, stable across restarts.
+	ID            string
 	Host          string
 	ServerVersion string
 	APIVersion    string // negotiated API version used by the client

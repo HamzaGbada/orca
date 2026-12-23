@@ -13,6 +13,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/drivers/docker"
 	"github.com/HamzaGbada/orca/internal/drivers/filesystem"
 	"github.com/HamzaGbada/orca/internal/modules/discovery"
+	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/inventory"
 	"github.com/HamzaGbada/orca/internal/modules/layers"
@@ -48,6 +49,19 @@ func Connect(ctx context.Context, opts cli.Options) (*cli.Services, error) {
 		Storage:      storage.NewService(dc, fs),
 		Inventory:    collector,
 		GC:           gc.NewService(collector, cfg.GC),
+		// The Remover reaches the executor only when a deleting run asks
+		// for one (ADR 0002, rule 4).
+		NewExecutor: func(ctx context.Context) (cli.Executor, error) {
+			info, err := dc.Info(ctx)
+			if err != nil {
+				return nil, err
+			}
+			var disk executor.Disk // freed space measured on a local daemon only
+			if info.Local() {
+				disk = executor.NewDisk(fs, info.DataRoot)
+			}
+			return executor.New(dc, executor.NewInspector(dc), dc, executor.NewPlanner(collector, cfg.GC), disk), nil
+		},
 		ConfigSource: cfg.Source,
 		Close:        dc.Close,
 	}, nil

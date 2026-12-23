@@ -257,3 +257,62 @@ func TestRecheckAllowsSaferNow(t *testing.T) {
 		t.Errorf("REVIEW to SAFE: %q", why)
 	}
 }
+
+func TestRecheckDaemon(t *testing.T) {
+	a := analyze(t, recheckBase().build(), recheckPolicy())
+	same := a.Plan.Daemon
+	if why := a.RecheckDaemon(same); why != "" {
+		t.Fatalf("same daemon: %q", why)
+	}
+	for name, tt := range map[string]struct {
+		change func(d *DaemonRef)
+		want   string
+	}{
+		"older plan":     {func(d *DaemonRef) { d.ID = "" }, "made by an older orca"},
+		"other daemon":   {func(d *DaemonRef) { d.ID = "daemon-2" }, "another Docker daemon (daemon-2 at"},
+		"data root":      {func(d *DaemonRef) { d.DataRoot = "/srv/docker" }, "data root changed since the plan (/srv/docker, now /var/lib/docker)"},
+		"storage driver": {func(d *DaemonRef) { d.StorageDriver = "btrfs" }, "storage driver changed since the plan (btrfs, now overlay2)"},
+	} {
+		d := same
+		tt.change(&d)
+		if why := a.RecheckDaemon(d); !strings.Contains(why, tt.want) {
+			t.Errorf("%s: %q, want %q", name, why, tt.want)
+		}
+	}
+	// A new daemon version or address (same daemon) is fine.
+	d := same
+	d.Version, d.Address = "30.0.0", "tcp://127.0.0.1:2375"
+	if why := a.RecheckDaemon(d); why != "" {
+		t.Errorf("upgraded daemon: %q", why)
+	}
+}
+
+func TestSubset(t *testing.T) {
+	p := noReview()
+	p.Types[Volume] = TypeRule{Enabled: ptr(true)}
+	a := analyze(t, mixedSet().build(), p)
+	a.Select(Goal{All: true})
+	vol := "volume:" + strings.Repeat("a", 64)
+	sub := a.Plan.Subset([]string{vol, "image:sha256:big", "buildcache:cache1"})
+	want := []string{"buildcache:cache1", "image:sha256:big", vol} // the plan's order, not the argument's
+	if !slices.Equal(sub.Selection.Candidates, want) {
+		t.Errorf("subset = %v, want %v", sub.Selection.Candidates, want)
+	}
+	var sum int64
+	for _, id := range want {
+		sum += a.cand(id).ReclaimableSize
+	}
+	if s := sub.Selection; s.Recovered != sum || s.RecoveredExact || s.DiskAfter != nil {
+		t.Errorf("recovered %d exact %v disk after %v, want %d as a lower bound", s.Recovered, s.RecoveredExact, s.DiskAfter, sum)
+	}
+	if err := sub.CheckOrder(); err != nil {
+		t.Errorf("CheckOrder: %v", err)
+	}
+	if len(a.Plan.Selection.Candidates) != 5 {
+		t.Errorf("the original plan changed: %v", a.Plan.Selection.Candidates)
+	}
+	// Leaving out what must be removed first is caught.
+	if err := a.Plan.Subset([]string{"image:sha256:x"}).CheckOrder(); err == nil || !strings.Contains(err.Error(), "can only be removed after container") {
+		t.Errorf("CheckOrder of an image without its container: %v", err)
+	}
+}

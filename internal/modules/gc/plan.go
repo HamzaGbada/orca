@@ -56,6 +56,9 @@ type InventoryRef struct {
 }
 
 type DaemonRef struct {
+	// ID identifies the daemon, stable across restarts: a plan is executed
+	// only on the daemon it was made on.
+	ID            string `json:"id"`
 	Address       string `json:"address"`
 	Version       string `json:"version"`
 	DataRoot      string `json:"data_root"`

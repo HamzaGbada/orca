@@ -71,9 +71,10 @@ type fakePlanner struct {
 	before  func(n int)
 }
 
-type fakeChecker map[string]string // candidate ID -> why not
+type fakeChecker map[string]string // candidate ID, or "daemon" -> why not
 
 func (c fakeChecker) Recheck(cand gc.Candidate) string { return c[cand.ID] }
+func (c fakeChecker) RecheckDaemon(gc.DaemonRef) string { return c["daemon"] }
 
 func (p *fakePlanner) Plan(context.Context) (Checker, time.Time, error) {
 	p.plans++
@@ -493,10 +494,10 @@ func TestRunPlansOnceWhenDockerIsQuiet(t *testing.T) {
 	if p.plans != 1 {
 		t.Errorf("%d fresh looks, want 1", p.plans)
 	}
-	// One check per operation, on the daemon's clock (1h ahead), each
-	// window starting where the previous one ended: no event can fall
-	// between two checks.
-	if len(d.windows) != 4 || e.offset != daemonAhead {
+	// One check after the look (Check), then one per operation, on the
+	// daemon's clock (1h ahead), each window starting where the previous
+	// one ended: no event can fall between two checks.
+	if len(d.windows) != 1+4 || e.offset != daemonAhead {
 		t.Fatalf("windows %v, offset %v", d.windows, e.offset)
 	}
 	for i, w := range d.windows {
@@ -601,54 +602,135 @@ func TestRunFullEventHistoryCountsAsChange(t *testing.T) {
 }
 
 func TestRunDockerKeepsChanging(t *testing.T) {
+	// From the start: the run is refused, nothing is touched.
 	d := newDocker("c1", "old", "img", "vol")
 	e, p := newExecutorPlanner(d)
 	p.before = func(int) { d.emit("container", "start", "busy") } // a change at every look
 	ops, err := e.Run(context.Background(), mixedPlan())
-	if err != nil {
+	if !errors.Is(err, errKeptChanging) || ops != nil || len(d.removals()) != 0 {
+		t.Errorf("err %v, %d operations, removals %v; want a refusal", err, len(ops), d.removals())
+	}
+	if p.plans != maxPlans {
+		t.Errorf("%d fresh looks, want %d", p.plans, maxPlans)
+	}
+
+	// After the first removal: what is left is skipped, as a race.
+	d = newDocker("c1", "old", "img", "vol")
+	e, p = newExecutorPlanner(d)
+	d.onCall = func(call string) {
+		if call == "inspect c1" {
+			d.emit("container", "start", "busy")
+		}
+	}
+	p.before = func(n int) {
+		if n > 1 {
+			d.emit("container", "start", "busy")
+		}
+	}
+	if ops, err = e.Run(context.Background(), mixedPlan()); err != nil {
 		t.Fatal(err)
 	}
-	if len(d.removals()) != 0 {
-		t.Errorf("removed while Docker kept changing: %v", d.removals())
+	if got := statuses(ops); got != "c1-name=COMPLETED old-name=SKIPPED img-name=SKIPPED vol-name=SKIPPED" {
+		t.Errorf("statuses: %s", got)
 	}
-	for _, i := range []int{0, 1, 3} {
-		if op := ops[i]; op.Status != Skipped || !op.Race || op.Reason != errKeptChanging.Error() {
+	for _, i := range []int{1, 3} {
+		if op := ops[i]; !op.Race || op.Reason != errKeptChanging.Error() {
 			t.Errorf("%s: %+v", op.Name, op)
 		}
 	}
-	if p.plans != 3*3 { // three operations validated, three looks each
-		t.Errorf("%d fresh looks, want 9", p.plans)
+	if want := []string{"cache-rm c1"}; !slices.Equal(d.removals(), want) {
+		t.Errorf("removals %v, want %v", d.removals(), want)
+	}
+	if p.plans != 1+2*maxPlans { // Check's look, then three for each of two operations
+		t.Errorf("%d fresh looks, want %d", p.plans, 1+2*maxPlans)
 	}
 }
 
 func TestRunValidationCannotLook(t *testing.T) {
+	// The first look fails: the run is refused.
 	for name, tt := range map[string]struct {
-		setup  func(d *fakeDocker, p *fakePlanner)
-		status Status
-		want   string
+		setup func(d *fakeDocker, p *fakePlanner)
+		want  string
 	}{
-		"planner fails": {func(_ *fakeDocker, p *fakePlanner) { p.err = errors.New("daemon gone") },
-			Failed, "validation: re-plan: daemon gone"},
-		"inconsistent inventory": {func(_ *fakeDocker, p *fakePlanner) { p.err = errKeptChanging },
-			Skipped, errKeptChanging.Error()},
+		"planner fails":          {func(_ *fakeDocker, p *fakePlanner) { p.err = errors.New("daemon gone") }, "validation: re-plan: daemon gone"},
+		"inconsistent inventory": {func(_ *fakeDocker, p *fakePlanner) { p.err = errKeptChanging }, "validation: " + errKeptChanging.Error()},
 		"events fail": {func(d *fakeDocker, p *fakePlanner) {
 			p.before = func(int) { d.eventsErr = errors.New("stream closed") }
-		}, Failed, "validation: watching Docker: stream closed"},
+		}, "validation: watching Docker: stream closed"},
 	} {
 		d := newDocker("c1", "old", "img", "vol")
 		e, p := newExecutorPlanner(d)
 		tt.setup(d, p)
 		ops, err := e.Run(context.Background(), mixedPlan())
-		if err != nil {
-			t.Fatal(err)
+		if err == nil || err.Error() != tt.want || ops != nil || len(d.removals()) != 0 {
+			t.Errorf("%s: err %v, %d operations, removals %v; want a refusal %q", name, err, len(ops), d.removals(), tt.want)
 		}
-		op := ops[0]
-		if got := op.Error + op.Reason; op.Status != tt.status || got != tt.want {
-			t.Errorf("%s: %s %q, want %s %q", name, op.Status, got, tt.status, tt.want)
+	}
+
+	// A later look fails: that operation fails, and what waits for it is
+	// skipped.
+	d := newDocker("c1", "old", "img", "vol")
+	e, p := newExecutorPlanner(d)
+	d.onCall = func(call string) {
+		if call == "inspect c1" {
+			d.emit("image", "tag", "img")
 		}
-		if len(d.removals()) != 0 {
-			t.Errorf("%s: removed %v", name, d.removals())
+	}
+	p.before = func(n int) {
+		if n > 1 {
+			p.err = errors.New("daemon gone")
 		}
+	}
+	ops, err := e.Run(context.Background(), mixedPlan())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op := ops[1]; op.Status != Failed || op.Error != "validation: re-plan: daemon gone" || ops[2].Status != Skipped {
+		t.Errorf("statuses %s, container %+v", statuses(ops), op)
+	}
+	if want := []string{"cache-rm c1"}; !slices.Equal(d.removals(), want) {
+		t.Errorf("removals %v, want %v", d.removals(), want)
+	}
+}
+
+func TestCheckRefusesAnotherDaemon(t *testing.T) {
+	d := newDocker("c1", "old", "img", "vol")
+	e, p := newExecutorPlanner(d)
+	p.checker = fakeChecker{"daemon": "the plan was made on another Docker daemon"}
+	ops, err := e.Run(context.Background(), mixedPlan())
+	if err == nil || err.Error() != "the plan was made on another Docker daemon" || ops != nil || len(d.removals()) != 0 {
+		t.Errorf("err %v, %d operations, removals %v; want a refusal", err, len(ops), d.removals())
+	}
+}
+
+func TestCheckKeepsItsLook(t *testing.T) {
+	// Check before Run (a confirmation prompt between them): one look, and
+	// a change while waiting is caught by the event watch.
+	d := newDocker("c1", "old", "img", "vol")
+	e, p := newExecutorPlanner(d)
+	if err := e.Check(context.Background(), mixedPlan()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Run(context.Background(), mixedPlan()); err != nil {
+		t.Fatal(err)
+	}
+	if p.plans != 1 {
+		t.Errorf("%d fresh looks, want 1", p.plans)
+	}
+
+	d = newDocker("c1", "old", "img", "vol")
+	e, p = newExecutorPlanner(d)
+	if err := e.Check(context.Background(), mixedPlan()); err != nil {
+		t.Fatal(err)
+	}
+	d.emit("container", "start", "old") // while the user reads the prompt
+	p.checker = fakeChecker{"container:old": "no longer a candidate: kept by running container old"}
+	ops, err := e.Run(context.Background(), mixedPlan())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.plans != 2 || ops[1].Status != Skipped || slices.Contains(d.calls, "rm old") {
+		t.Errorf("%d fresh looks, statuses %s, calls %v", p.plans, statuses(ops), d.calls)
 	}
 }
 

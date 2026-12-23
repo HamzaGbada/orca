@@ -421,7 +421,7 @@ func (a *Analysis) assemble(inv inventory.Inventory) Plan {
 		Format:      FormatVersion,
 		GeneratedAt: inv.CollectedAt,
 		Inventory:   InventoryRef{CollectedAt: inv.CollectedAt, Snapshot: snapshotID(inv), Consistent: inv.Consistent},
-		Daemon: DaemonRef{Address: inv.Host.Address, Version: inv.Host.ServerVersion,
+		Daemon: DaemonRef{ID: inv.Host.ID, Address: inv.Host.Address, Version: inv.Host.ServerVersion,
 			DataRoot: inv.Host.DataRoot, StorageDriver: inv.Host.StorageDriver},
 		Policy: PolicyRef{
 			Version:                   a.policy.Version(),

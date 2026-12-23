@@ -29,9 +29,11 @@ type Inspector interface {
 }
 
 // Checker decides whether a candidate of the plan being executed may still
-// be removed: "" if so, else why not (gc.Analysis.Recheck).
+// be removed: "" if so, else why not (gc.Analysis.Recheck); and whether the
+// plan was made on the daemon it looked at (gc.Analysis.RecheckDaemon).
 type Checker interface {
 	Recheck(c gc.Candidate) string
+	RecheckDaemon(d gc.DaemonRef) string
 }
 
 // Planner takes a fresh look at Docker with the current policy. It also
@@ -51,7 +53,8 @@ type Disk interface {
 	Free(ctx context.Context) (int64, error)
 }
 
-// Executor runs deletion sets. It is the only holder of a Remover.
+// Executor runs a deletion set. It is the only holder of a Remover. Use a
+// new one for each plan.
 type Executor struct {
 	remover remover.Remover
 	inspect Inspector
@@ -84,28 +87,52 @@ const maxPlans = 3
 // it may go on.
 const alreadyGone = "already removed by someone else"
 
+// Check refuses a plan this executor must not run, before anything is
+// touched: one without a deletion set, one failing gc.Plan.CheckOrder, one
+// made on another daemon (or data root, or storage driver). It takes the
+// first fresh look at Docker for that; Run calls it, and a caller may call
+// it first, e.g. before asking for confirmation: the look is then kept, and
+// what changes meanwhile is caught by the event watch.
+func (e *Executor) Check(ctx context.Context, p gc.Plan) error {
+	if p.Selection == nil {
+		return errors.New("the plan has no deletion set")
+	}
+	if err := p.CheckOrder(); err != nil {
+		return err
+	}
+	if _, err := operations(p); err != nil {
+		return err
+	}
+	if e.checker == nil {
+		if err := e.current(ctx); err != nil {
+			return fmt.Errorf("validation: %w", err)
+		}
+	}
+	if why := e.checker.RecheckDaemon(p.Daemon); why != "" {
+		return errors.New(why)
+	}
+	return nil
+}
+
 // Run carries out the plan's deletion set, transaction-like: each
 // operation is validated, its resource snapshotted, removed and verified
 // before the next one starts, in the plan's deletion order. Never a bulk
 // loop of removals.
 //
-// The plan is checked first (gc.Plan.CheckOrder); a plan that fails it, or
-// has no deletion set, is refused and nothing is touched. Then:
+// The plan is checked first (Check); a plan that fails it is refused and
+// nothing is touched. Then:
 //   - an operation waiting for one that did not complete is SKIPPED (an
 //     image whose container could not be removed is kept), and the others
 //     go on;
 //   - validation re-checks each operation against a fresh look at Docker
-//     (S3-009, S3-010): one at the start, and a new one whenever Docker
+//     (S3-009, S3-010): the one Check took, and a new one whenever Docker
 //     reports an event that could change a decision. An operation the
 //     plan no longer covers is SKIPPED, marked as a race;
 //   - once ctx is cancelled, operations not yet removing are ABORTED.
 //
 // It returns every operation in its final status.
 func (e *Executor) Run(ctx context.Context, p gc.Plan) ([]Operation, error) {
-	if p.Selection == nil {
-		return nil, errors.New("the plan has no deletion set")
-	}
-	if err := p.CheckOrder(); err != nil {
+	if err := e.Check(ctx, p); err != nil {
 		return nil, err
 	}
 	ops, err := operations(p)
@@ -219,7 +246,7 @@ func (e *Executor) run(ctx context.Context, op *Operation, c gc.Candidate, byID 
 }
 
 // current makes sure the checker reflects Docker as it is now: it takes a
-// fresh look at the first call, and again whenever Docker reports a
+// fresh look at the first call (from Check), and again whenever Docker reports a
 // relevant event since the last look, up to maxPlans times.
 func (e *Executor) current(ctx context.Context) error {
 	for range maxPlans {

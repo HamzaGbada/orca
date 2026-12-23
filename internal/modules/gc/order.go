@@ -124,6 +124,24 @@ func (p Plan) CheckOrder() error {
 	return nil
 }
 
+// RecheckDaemon compares the daemon an earlier plan was made on with the
+// one this analysis looked at. It returns "" when they are the same daemon,
+// data root and storage driver, or why the plan must not be executed here.
+func (a *Analysis) RecheckDaemon(d DaemonRef) string {
+	now := a.Plan.Daemon
+	switch {
+	case d.ID == "":
+		return "the plan does not record its daemon's ID (made by an older orca): make a new plan"
+	case d.ID != now.ID:
+		return fmt.Sprintf("the plan was made on another Docker daemon (%s at %s; this is %s at %s)", d.ID, d.Address, now.ID, now.Address)
+	case d.DataRoot != now.DataRoot:
+		return fmt.Sprintf("the daemon's data root changed since the plan (%s, now %s)", d.DataRoot, now.DataRoot)
+	case d.StorageDriver != now.StorageDriver:
+		return fmt.Sprintf("the daemon's storage driver changed since the plan (%s, now %s)", d.StorageDriver, now.StorageDriver)
+	}
+	return ""
+}
+
 // Recheck compares a candidate of an earlier plan with this analysis, taken
 // later, right before the candidate is removed (S3-009). It returns "" when
 // removing it is still what the plan decided, or why it no longer is:

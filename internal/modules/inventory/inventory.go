@@ -52,6 +52,8 @@ type Inventory struct {
 }
 
 type Host struct {
+	// ID identifies the daemon, stable across restarts.
+	ID string
 	// Address is the daemon the snapshot was taken from, e.g.
 	// unix:///var/run/docker.sock or ssh://admin@prod.example.com.
 	Address       string
