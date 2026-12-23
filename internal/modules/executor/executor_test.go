@@ -26,6 +26,8 @@ type fakeDocker struct {
 	calls      []string
 	onCall     func(call string)
 
+	free      int64 // the disk's free bytes: a removal frees the resource's Size
+	freeErr   error
 	clock     time.Time // the daemon's clock, advanced by tick
 	log       []engine.Event
 	eventsErr error
@@ -88,7 +90,7 @@ func newDocker(ids ...string) *fakeDocker {
 	d := &fakeDocker{live: map[string]Snapshot{}, refuse: map[string]error{}, stays: map[string]bool{},
 		vanish: map[string]bool{}, inspectErr: map[string]error{}, clock: t0.Add(daemonAhead)}
 	for _, id := range ids {
-		d.live[id] = Snapshot{Names: []string{id + "-name"}, Size: 100}
+		d.live[id] = Snapshot{Names: []string{id + "-name"}, Size: 100, State: "exited"}
 	}
 	return d
 }
@@ -128,6 +130,7 @@ func (d *fakeDocker) remove(ctx context.Context, kind, id string) error {
 		return err
 	}
 	if !d.stays[id] {
+		d.free += d.live[id].Size
 		delete(d.live, id)
 		switch kind { // what Docker logs for a removal
 		case "rmi":
@@ -153,9 +156,12 @@ func (d *fakeDocker) RemoveContainer(ctx context.Context, id string) error {
 func (d *fakeDocker) RemoveVolume(ctx context.Context, name string) error {
 	return d.remove(ctx, "volume-rm", name)
 }
-func (d *fakeDocker) RemoveBuildCache(ctx context.Context, id string) error {
-	return d.remove(ctx, "cache-rm", id)
+func (d *fakeDocker) RemoveBuildCache(ctx context.Context, id string) (int64, error) {
+	size := d.live[id].Size - 30 // the builder counts less than the disk shows
+	return size, d.remove(ctx, "cache-rm", id)
 }
+
+func (d *fakeDocker) Free(context.Context) (int64, error) { return d.free, d.freeErr }
 
 func (d *fakeDocker) removals() []string {
 	var out []string
@@ -176,7 +182,7 @@ func newExecutor(d *fakeDocker) *Executor {
 
 func newExecutorPlanner(d *fakeDocker) (*Executor, *fakePlanner) {
 	p := &fakePlanner{d: d, checker: fakeChecker{}}
-	e := New(d, d, d, p)
+	e := New(d, d, d, p, d)
 	e.now = d.tick
 	return e, p
 }
@@ -661,5 +667,69 @@ func TestRunSkipsWhatThePlanNoLongerCovers(t *testing.T) {
 	}
 	if ops[0].Race || ops[2].Race {
 		t.Error("race set on an operation that ran as planned")
+	}
+}
+
+func TestRunMeasuresFreed(t *testing.T) {
+	d := newDocker("c1", "old", "img", "vol")
+	d.free = 1000
+	ops, err := newExecutor(d).Run(context.Background(), mixedPlan())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Build cache: the builder's own count. Others: the change of free
+	// space around their removal.
+	cache, img := ops[0], ops[2]
+	if cache.Freed == nil || *cache.Freed != 70 || cache.FreedFrom != FreedByBuilder {
+		t.Errorf("build cache freed %v (%s), want 70 from the builder", cache.Freed, cache.FreedFrom)
+	}
+	if img.Freed == nil || *img.Freed != 100 || img.FreedFrom != FreedByFreeSpace || img.ExpectedSize != 100 {
+		t.Errorf("image freed %v (%s)", img.Freed, img.FreedFrom)
+	}
+
+	// Without a disk (a remote daemon), or when it can't be read, nothing is
+	// claimed, and the removal still completes.
+	d = newDocker("c1", "old", "img", "vol")
+	e, _ := newExecutorPlanner(d)
+	e.disk = nil
+	ops, _ = e.Run(context.Background(), mixedPlan())
+	if ops[2].Status != Completed || ops[2].Freed != nil {
+		t.Errorf("no disk: %+v", ops[2])
+	}
+	d = newDocker("c1", "old", "img", "vol")
+	d.onCall = func(call string) {
+		if call == "rmi img" {
+			d.freeErr = errors.New("statfs failed")
+		}
+	}
+	ops, _ = newExecutor(d).Run(context.Background(), mixedPlan())
+	if ops[2].Status != Completed || ops[2].Freed != nil || ops[2].Error != "" {
+		t.Errorf("unreadable disk: %+v", ops[2])
+	}
+}
+
+func TestRunRemovesOnlyStoppedContainers(t *testing.T) {
+	for state, removed := range map[string]bool{
+		"exited": true, "created": true, "dead": true,
+		"running": false, "paused": false, "restarting": false, "removing": false,
+	} {
+		d := newDocker("c1", "old", "img", "vol")
+		d.live["old"] = Snapshot{Names: []string{"old-name"}, State: state}
+		ops, err := newExecutor(d).Run(context.Background(), mixedPlan())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Contains(d.calls, "rm old"); got != removed {
+			t.Errorf("%s container: removed %t, want %t", state, got, removed)
+		}
+		if !removed {
+			op := ops[1]
+			if op.Status != Skipped || !op.Race || op.Reason != "now "+state+": orca removes only stopped containers" {
+				t.Errorf("%s container: %+v", state, op)
+			}
+			if ops[2].Status != Skipped {
+				t.Errorf("%s container: its image was not kept", state)
+			}
+		}
 	}
 }

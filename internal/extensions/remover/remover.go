@@ -21,11 +21,13 @@ import "context"
 //
 // Adding a method is a reviewed decision: TestRemoverContract lists them.
 type Remover interface {
-	// RemoveImage removes one image reference: an image ID deletes the
-	// image (Docker refuses an ID with several tags), a repo:tag only
-	// untags it, and removing its last tag deletes it. Untagged parent
-	// images are never deleted with it (no pruning of children).
-	RemoveImage(ctx context.Context, ref string) error
+	// RemoveImage removes one image by ID, with its tags. Only an ID, never
+	// a name: a tag can move to another image between a check and the
+	// call. Docker refuses an ID tagged in several repositories without
+	// force, so the tags of all repositories but one are removed first,
+	// each only while it still names this image. No other image is ever
+	// deleted: untagged parents are kept (no pruning of children).
+	RemoveImage(ctx context.Context, imageID string) error
 
 	// RemoveContainer removes one stopped container. Docker refuses a
 	// running one. Its volumes, anonymous ones included, are kept.
@@ -35,7 +37,8 @@ type Remover interface {
 	// that a container uses.
 	RemoveVolume(ctx context.Context, name string) error
 
-	// RemoveBuildCache removes one build cache record by ID. The builder
-	// refuses a record in use.
-	RemoveBuildCache(ctx context.Context, id string) error
+	// RemoveBuildCache removes one build cache record by ID and returns the
+	// bytes the builder reports reclaimed. The builder keeps a record in
+	// use.
+	RemoveBuildCache(ctx context.Context, id string) (int64, error)
 }

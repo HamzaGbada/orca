@@ -1,8 +1,10 @@
-// Package docker implements engine.Engine on top of the Docker Engine API.
+// Package docker implements engine.Engine, and remover.Remover, on top of
+// the Docker Engine API.
 //
-// This is the only package in Orca that imports the Moby SDK. It only issues
+// This is the only package in Orca that imports the Moby SDK. It issues
 // read-only API calls (ping, info, version, list, inspect, disk usage,
-// events).
+// events), except in remove.go: the four single-resource removals of
+// remover.Remover (ADR 0002).
 package docker
 
 import (
@@ -24,7 +26,8 @@ import (
 // DefaultHost is the local Docker daemon Unix socket.
 const DefaultHost = "unix:///var/run/docker.sock"
 
-// Client is a read-only Docker Engine API client.
+// Client is a Docker Engine API client: read-only, but for the removals in
+// remove.go.
 type Client struct {
 	api  *client.Client
 	host string

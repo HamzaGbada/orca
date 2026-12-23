@@ -1,7 +1,10 @@
 # ADR 0002: The deletion boundary
 
-**Status:** accepted (Sprint 3, 2026-12-22). Amends [ADR 0001](0001-package-layout.md):
-the engine contract stays read-only, and deletion gets its own contract.
+**Status:** accepted (Sprint 3, 2026-12-22); amended 2026-12-23 with the
+Docker implementation (images by ID, build cache by `All` plus an ID
+filter, the builder's reclaimed bytes; see "Amendment"). Amends
+[ADR 0001](0001-package-layout.md): the engine contract stays read-only, and
+deletion gets its own contract.
 
 ## Context
 
@@ -31,10 +34,10 @@ read-only guarantee of those commands would rest on review alone.
 
    ```go
    type Remover interface {
-       RemoveImage(ctx context.Context, ref string) error
+       RemoveImage(ctx context.Context, imageID string) error
        RemoveContainer(ctx context.Context, containerID string) error
        RemoveVolume(ctx context.Context, name string) error
-       RemoveBuildCache(ctx context.Context, id string) error
+       RemoveBuildCache(ctx context.Context, id string) (int64, error)
    }
    ```
 
@@ -52,8 +55,9 @@ read-only guarantee of those commands would rest on review alone.
    - containers: `Force: false`, `RemoveVolumes: false` (anonymous volumes
      are left for the volume policy);
    - volumes: `Force: false`;
-   - build cache: a prune filtered to the one record ID, never `All`, and
-     the driver checks that the report removed only that record.
+   - build cache: a prune filtered to the one record ID, with `All` (see the
+     amendment), and the driver checks that the report removed only that
+     record.
 
    There are no bulk or prune-everything methods. A new method fails
    `TestRemoverContract` until it is reviewed and listed there and here.
@@ -94,3 +98,32 @@ read-only guarantee of those commands would rest on review alone.
   removes one resource, unforced.
 - Not done by this decision: the Docker implementation, the fake, and the
   executor itself. They come with steps 57 to 63 and 82 to 84.
+
+## Amendment (2026-12-23): the Docker implementation
+
+Writing `internal/drivers/docker/remove.go` against Docker 29 changed three
+details; the boundary itself is unchanged.
+
+- **Images are removed by ID only.** A tag can move to another image
+  between a check and the call, so `RemoveImage` never takes a name.
+  Docker removes an ID tagged in one repository with all its tags, but
+  wants force when the tags span several repositories. The driver then
+  untags the references of all repositories but one, each only while it
+  still names the image (checked right before the call; a digest
+  reference can't move), and removes the ID. Untagging can't be undone,
+  so before it the driver checks what would make Docker refuse the final
+  removal (a container using the image, a child image), as Docker does
+  itself for a single call. Every Docker answer is checked: if it reports
+  deleting any image but this one, the removal is an error.
+- **Build cache: `All` with the ID filter.** Without `All` the builder
+  prunes only dangling records, so a candidate still referenced would never
+  go. With it, the ID filter is what limits the prune to one record, and
+  the report must list no other. The Moby client refuses daemons below API
+  1.40, and prune filters exist since 1.39, so the filter is never ignored.
+- **`RemoveBuildCache` returns the bytes the builder reports reclaimed**:
+  the executor's measure of what a build cache removal freed. For the other
+  types it measures the change of free space on the data root.
+
+Mutating Moby calls are confined to `remove.go`:
+`TestDockerDriverIsReadOnly` allows `ImageRemove`, `ContainerRemove`,
+`VolumeRemove` and `BuildCachePrune` there, and nowhere else.

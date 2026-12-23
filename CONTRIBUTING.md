@@ -34,8 +34,11 @@ Rules, enforced by `tests/architecture_test.go`:
 2. Dependencies flow `controller → modules → extensions ← drivers`. Only
    `bootstrap` picks drivers. Modules never read the configuration file; they
    receive their policy types from `bootstrap`.
-3. The Docker driver calls only allow-listed read-only API methods. Adding a
-   method to the allowlist is a design decision and must be justified in review.
+3. The Docker driver calls only allow-listed read-only API methods, except
+   the four removals (`ImageRemove`, `ContainerRemove`, `VolumeRemove`,
+   `BuildCachePrune`), allowed in `internal/drivers/docker/remove.go` only.
+   Adding a method to either list is a design decision and must be justified
+   in review.
 4. Read-only until the Sprint 3 executor (`tests/readonly_test.go`): the
    `engine.Engine` contract only has reviewed read-only methods, and no code
    writes, renames or removes files or runs programs outside the reviewed

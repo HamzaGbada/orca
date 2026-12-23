@@ -65,6 +65,10 @@ type Operation struct {
 	// removed by someone else, or the plan no longer covers it (S3-010).
 	Race  bool   `json:"race,omitempty"`
 	Error string `json:"error,omitempty"`
+	// Freed is what the removal actually freed, measured as FreedFrom says;
+	// nil when not measured. ExpectedSize is the plan's estimate.
+	Freed     *int64 `json:"freed,omitempty"`
+	FreedFrom string `json:"freed_from,omitempty"`
 	// Snapshot is the resource as validation saw it, right before removal.
 	Snapshot *Snapshot `json:"snapshot,omitempty"`
 }

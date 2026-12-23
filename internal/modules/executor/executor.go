@@ -46,12 +46,18 @@ type Events interface {
 	Events(ctx context.Context, since, until time.Time) ([]engine.Event, error)
 }
 
+// Disk reads the free bytes of the filesystem holding Docker's data.
+type Disk interface {
+	Free(ctx context.Context) (int64, error)
+}
+
 // Executor runs deletion sets. It is the only holder of a Remover.
 type Executor struct {
 	remover remover.Remover
 	inspect Inspector
 	events  Events
 	planner Planner
+	disk    Disk // nil: freed space not measured (a remote daemon)
 	now     func() time.Time
 
 	// The current fresh look at Docker, and the window of events already
@@ -63,9 +69,10 @@ type Executor struct {
 }
 
 // New returns an executor that removes through r, reads resources through
-// i, watches changes through ev and re-plans through p.
-func New(r remover.Remover, i Inspector, ev Events, p Planner) *Executor {
-	return &Executor{remover: r, inspect: i, events: ev, planner: p, now: time.Now}
+// i, watches changes through ev, re-plans through p and measures freed
+// space through d (nil: not measured).
+func New(r remover.Remover, i Inspector, ev Events, p Planner, d Disk) *Executor {
+	return &Executor{remover: r, inspect: i, events: ev, planner: p, disk: d, now: time.Now}
 }
 
 // maxPlans bounds the fresh looks taken for one operation while Docker
@@ -161,6 +168,11 @@ func (e *Executor) run(ctx context.Context, op *Operation, c gc.Candidate, byID 
 	}
 	snap.CapturedAt = e.now()
 	op.Snapshot = &snap
+	if op.ResourceType == gc.Container && !stopped[snap.State] {
+		op.Race, op.Reason = true, fmt.Sprintf("now %s: orca removes only stopped containers", snap.State)
+		op.to(Skipped, e.now())
+		return
+	}
 	if why := e.checker.Recheck(c); why != "" {
 		op.Race, op.Reason = true, "changed since the plan: "+why
 		op.to(Skipped, e.now())
@@ -176,8 +188,9 @@ func (e *Executor) run(ctx context.Context, op *Operation, c gc.Candidate, byID 
 	// stopped: a removal cut off half-way, or left unverified, would leave
 	// its outcome unknown. A second interrupt still ends the process.
 	ctx = context.WithoutCancel(ctx)
+	before, measured := e.free(ctx)
 	op.to(Executing, e.now())
-	err = e.remove(ctx, op)
+	reported, err := e.remove(ctx, op)
 	switch {
 	case errors.Is(err, engine.ErrNotFound):
 		op.Race, op.Reason = true, alreadyGone
@@ -194,6 +207,7 @@ func (e *Executor) run(ctx context.Context, op *Operation, c gc.Candidate, byID 
 	_, err = e.inspect.Inspect(ctx, op.ResourceType, op.DockerID)
 	switch {
 	case errors.Is(err, engine.ErrNotFound):
+		e.recordFreed(ctx, op, reported, before, measured)
 		op.to(Completed, e.now())
 	case err != nil:
 		op.Error = "verification: " + err.Error()
@@ -280,16 +294,51 @@ func removed(op *Operation) bool {
 	return op.Status == Completed || (op.Status == Skipped && op.Reason == alreadyGone)
 }
 
-func (e *Executor) remove(ctx context.Context, op *Operation) error {
+// stopped are the container states orca removes (S3-012): never a
+// running, paused or restarting container.
+var stopped = map[string]bool{"exited": true, "created": true, "dead": true}
+
+// remove makes the removal call; for build cache it also returns the bytes
+// the builder reports reclaimed.
+func (e *Executor) remove(ctx context.Context, op *Operation) (int64, error) {
 	switch op.ResourceType {
 	case gc.Image:
-		return e.remover.RemoveImage(ctx, op.DockerID)
+		return 0, e.remover.RemoveImage(ctx, op.DockerID)
 	case gc.Container:
-		return e.remover.RemoveContainer(ctx, op.DockerID)
+		return 0, e.remover.RemoveContainer(ctx, op.DockerID)
 	case gc.Volume:
-		return e.remover.RemoveVolume(ctx, op.DockerID)
+		return 0, e.remover.RemoveVolume(ctx, op.DockerID)
 	case gc.BuildCache:
 		return e.remover.RemoveBuildCache(ctx, op.DockerID)
 	}
 	panic("executor: no removal for " + string(op.ResourceType)) // operations() accepts only these
+}
+
+// Sources of Operation.Freed.
+const (
+	FreedByBuilder   = "builder report"
+	FreedByFreeSpace = "free-space change"
+)
+
+func (e *Executor) free(ctx context.Context) (int64, bool) {
+	if e.disk == nil {
+		return 0, false
+	}
+	n, err := e.disk.Free(ctx)
+	return n, err == nil
+}
+
+// recordFreed sets what a completed removal freed: the builder's own count
+// for build cache, else the change of free space around the removal. Other
+// writes to the disk meanwhile show up in it; a failed measurement leaves
+// it unknown, and never fails the removal, which is done.
+func (e *Executor) recordFreed(ctx context.Context, op *Operation, reported, before int64, measured bool) {
+	if op.ResourceType == gc.BuildCache {
+		op.Freed, op.FreedFrom = &reported, FreedByBuilder
+		return
+	}
+	if after, ok := e.free(ctx); ok && measured {
+		freed := after - before
+		op.Freed, op.FreedFrom = &freed, FreedByFreeSpace
+	}
 }

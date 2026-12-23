@@ -117,8 +117,19 @@ func TestLayerDependencies(t *testing.T) {
 	}
 }
 
-// Sprint 0-2 must not be able to modify Docker state: the Docker driver may
-// only call read-only Moby client methods.
+// removalCalls are the only mutating Moby methods Orca calls, and only in
+// removalFile, the Docker implementation of remover.Remover (ADR 0002).
+var removalCalls = map[string]bool{
+	"ImageRemove":     true,
+	"ContainerRemove": true,
+	"VolumeRemove":    true,
+	"BuildCachePrune": true,
+}
+
+const removalFile = "../internal/drivers/docker/remove.go"
+
+// The Docker driver may only call read-only Moby client methods, except the
+// four removals, confined to one file.
 func TestDockerDriverIsReadOnly(t *testing.T) {
 	for _, f := range sourceFiles(t) {
 		if f.pkgDir != "internal/drivers/docker" {
@@ -135,8 +146,11 @@ func TestDockerDriverIsReadOnly(t *testing.T) {
 			}
 			// Calls on the Moby client are written as <x>.api.<Method>(...).
 			recv, ok := sel.X.(*ast.SelectorExpr)
-			if ok && recv.Sel.Name == "api" && !readOnlyDockerCalls[sel.Sel.Name] {
-				t.Errorf("%s calls api.%s, which is not in the read-only allowlist", f.path, sel.Sel.Name)
+			if !ok || recv.Sel.Name != "api" || readOnlyDockerCalls[sel.Sel.Name] {
+				return true
+			}
+			if !removalCalls[sel.Sel.Name] || filepath.ToSlash(f.path) != removalFile {
+				t.Errorf("%s calls api.%s, which is not in the read-only allowlist (removals: %s only)", f.path, sel.Sel.Name, removalFile)
 			}
 			return true
 		})
