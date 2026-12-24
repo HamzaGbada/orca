@@ -1,0 +1,21 @@
+# Example unit for orca daemon. It deletes SAFE resources on its own, so
+# it starts only with scheduler.enabled: true in /etc/orca/config.yaml.
+#   sudo install -m 0644 configs/systemd/orca-daemon.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now orca-daemon
+#   journalctl -u orca-daemon -f
+# Run as root, its audit logs go to /var/lib/orca/history: manual
+# orca gc runs share them (and its one-run-at-a-time lock) only when run as
+# root too, or with the same history.dir.
+[Unit]
+Description=Orca: scheduled Docker garbage collection (SAFE resources only)
+Documentation=https://github.com/HamzaGbada/orca
+After=docker.service
+Wants=docker.service
+
+[Service]
+ExecStart=/usr/local/bin/orca daemon --config /etc/orca/config.yaml
+Restart=on-failure
+RestartSec=1min
+
+[Install]
+WantedBy=multi-user.target

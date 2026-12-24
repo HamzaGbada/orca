@@ -1,0 +1,239 @@
+package scheduler
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"testing"
+
+	"github.com/HamzaGbada/orca/internal/modules/executor"
+	"github.com/HamzaGbada/orca/internal/modules/gc"
+	"github.com/HamzaGbada/orca/internal/modules/pressure"
+)
+
+type fakeExecutor struct {
+	ran    *gc.Plan
+	ops    []executor.Operation
+	err    error
+	report executor.Report
+}
+
+func (x *fakeExecutor) Run(_ context.Context, p gc.Plan) ([]executor.Operation, error) {
+	x.ran = &p
+	return x.ops, x.err
+}
+func (x *fakeExecutor) Log() string             { return "/history/gc-run-1.jsonl" }
+func (x *fakeExecutor) Report() executor.Report { return x.report }
+
+type harness struct {
+	level   Level
+	goals   []gc.Goal
+	origins []executor.Origin
+	x       *fakeExecutor
+	log     bytes.Buffer
+}
+
+func plan(used *float64, classes ...gc.Class) gc.Plan {
+	p := gc.Plan{Selection: &gc.Selection{DiskUsed: used, Candidates: []string{}, Recovered: 300}}
+	for i, c := range classes {
+		id := "image:" + string(rune('a'+i))
+		p.Candidates = append(p.Candidates, gc.Candidate{ID: id, Class: c})
+		p.Selection.Candidates = append(p.Selection.Candidates, id)
+	}
+	return p
+}
+
+func (h *harness) cycle(mode Mode, p gc.Plan, planErr, execErr error) Cycle {
+	return Cycle{
+		Config: Config{Mode: mode, Level: h.level},
+		Disk:   pressure.DefaultThresholds,
+		Plan: func(_ context.Context, g gc.Goal) (gc.Plan, error) {
+			h.goals = append(h.goals, g)
+			return p, planErr
+		},
+		NewExecutor: func(_ context.Context, o executor.Origin) (Executor, error) {
+			h.origins = append(h.origins, o)
+			return h.x, execErr
+		},
+		Version: "0.5.0-test",
+		Log:     slog.New(slog.NewTextHandler(&h.log, nil)),
+	}
+}
+
+func newHarness() *harness {
+	return &harness{level: SafeOnly, x: &fakeExecutor{ops: []executor.Operation{{Status: executor.Completed}},
+		report: executor.Report{Outcome: executor.Success, Completed: 1, Recovered: 250}}}
+}
+
+func pct(v float64) *float64 { return &v }
+
+func TestCycleDeletesSafeCandidates(t *testing.T) {
+	for _, mode := range []Mode{Daily, Weekly} {
+		h := newHarness()
+		if err := h.cycle(mode, plan(nil, gc.Safe, gc.Safe), nil, nil).Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		// Every SAFE candidate; never REVIEW.
+		if len(h.goals) != 1 || h.goals[0] != (gc.Goal{All: true}) {
+			t.Errorf("%s: goals %+v", mode, h.goals)
+		}
+		if len(h.origins) != 1 || h.origins[0] != (executor.Origin{Version: "0.5.0-test", Mode: executor.ModeDaemon, Trigger: string(mode), SafetyLevel: 1}) {
+			t.Errorf("%s: origin %+v", mode, h.origins)
+		}
+		if h.x.ran == nil || len(h.x.ran.Selection.Candidates) != 2 {
+			t.Errorf("%s: ran %+v", mode, h.x.ran)
+		}
+		out := h.log.String()
+		for _, want := range []string{`level=INFO msg="gc run" trigger=` + string(mode) + ` safety_level=1 candidates=2 estimate=300B`,
+			`level=INFO msg="gc run finished" trigger=` + string(mode) + ` outcome=SUCCESS completed=1 failed=0 skipped=0 aborted=0 recovered=250B audit_log=/history/gc-run-1.jsonl`} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s: missing %q in\n%s", mode, want, out)
+			}
+		}
+	}
+}
+
+func TestCycleDiskPressure(t *testing.T) {
+	// Below WARNING: nothing.
+	h := newHarness()
+	if err := h.cycle(DiskPressure, plan(pct(69.9), gc.Safe), nil, nil).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.origins) != 0 || !strings.Contains(h.log.String(), `msg="disk below the warning threshold; nothing to do" used=69.9% level=NORMAL`) {
+		t.Errorf("normal: origins %v\n%s", h.origins, h.log.String())
+	}
+	// At WARNING or above: down to disk.target (the default goal).
+	for used, level := range map[float64]string{70: "WARNING", 87: "CRITICAL", 96: "EMERGENCY"} {
+		h = newHarness()
+		if err := h.cycle(DiskPressure, plan(pct(used), gc.Safe), nil, nil).Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf("disk-pressure %s %.1f%%", level, used)
+		if h.goals[0] != (gc.Goal{}) || len(h.origins) != 1 || h.origins[0].Trigger != want || h.x.ran == nil {
+			t.Errorf("%.1f%%: goals %+v origins %+v, want trigger %q", used, h.goals, h.origins, want)
+		}
+	}
+	// A remote daemon: the daemon must stop.
+	h = newHarness()
+	if err := h.cycle(DiskPressure, plan(nil, gc.Safe), nil, nil).Run(context.Background()); !errors.Is(err, ErrNoDisk) || len(h.origins) != 0 {
+		t.Errorf("remote: %v, origins %v", err, h.origins)
+	}
+}
+
+func TestCycleDeletesNothing(t *testing.T) {
+	for name, tt := range map[string]struct {
+		p       gc.Plan
+		planErr error
+		log     string
+	}{
+		"empty deletion set": {plan(nil), nil, `level=INFO msg="nothing to delete" trigger=daily`},
+		"not SAFE": {plan(nil, gc.Safe, gc.Review), nil,
+			`level=ERROR msg="refusing to run: the deletion set holds a candidate the safety level does not allow; nothing deleted" trigger=daily safety_level=1 candidate=image:b class=REVIEW`},
+		"planning fails": {gc.Plan{}, errors.New("docker unreachable"),
+			`level=ERROR msg="planning failed; nothing deleted" trigger=daily error="docker unreachable"`},
+	} {
+		h := newHarness()
+		if err := h.cycle(Daily, tt.p, tt.planErr, nil).Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(h.origins) != 0 || h.x.ran != nil || !strings.Contains(h.log.String(), tt.log) {
+			t.Errorf("%s: origins %v\n%s", name, h.origins, h.log.String())
+		}
+	}
+}
+
+func TestCycleRunOutcomes(t *testing.T) {
+	for name, tt := range map[string]struct {
+		x       *fakeExecutor
+		execErr error
+		log     string
+	}{
+		"cannot start": {&fakeExecutor{}, errors.New("docker info: timeout"),
+			`level=ERROR msg="cannot start the run; nothing deleted" trigger=daily error="docker info: timeout"`},
+		"refused (an unfinished run)": {&fakeExecutor{err: errors.New("an earlier run did not finish (/h/x.jsonl): run orca recover first")}, nil,
+			`level=ERROR msg="gc run refused; nothing deleted" trigger=daily error="an earlier run did not finish (/h/x.jsonl): run orca recover first"`},
+		"partial": {&fakeExecutor{ops: []executor.Operation{{}}, report: executor.Report{Outcome: executor.PartialSuccess, Completed: 1, Failed: 1, Aborted: 2}}, nil,
+			`level=WARN msg="gc run finished" trigger=daily outcome="PARTIAL SUCCESS" completed=1 failed=1 skipped=0 aborted=2`},
+		"stopped": {&fakeExecutor{ops: []executor.Operation{{}}, err: errors.New("audit log /x: disk full: the run was stopped"),
+			report: executor.Report{Outcome: executor.PartialSuccess}}, nil,
+			`level=ERROR msg="gc run stopped" trigger=daily outcome="PARTIAL SUCCESS"`},
+	} {
+		h := newHarness()
+		h.x = tt.x
+		if err := h.cycle(Daily, plan(nil, gc.Safe), nil, tt.execErr).Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(h.log.String(), tt.log) {
+			t.Errorf("%s: missing %q in\n%s", name, tt.log, h.log.String())
+		}
+	}
+}
+
+func TestLevelAllows(t *testing.T) {
+	for _, tt := range []struct {
+		level Level
+		safe  bool
+		rev   bool
+	}{{AnalysisOnly, false, false}, {SafeOnly, true, false}, {PolicyApproved, true, true}, {3, false, false}} {
+		for class, want := range map[gc.Class]bool{gc.Safe: tt.safe, gc.Review: tt.rev, gc.Protected: false, gc.External: false} {
+			if got := tt.level.Allows(class); got != want {
+				t.Errorf("level %d allows %s: %v, want %v", tt.level, class, got, want)
+			}
+		}
+	}
+}
+
+func TestCycleLevel0OnlyLogs(t *testing.T) {
+	for _, mode := range []Mode{Daily, DiskPressure} {
+		h := newHarness()
+		h.level = AnalysisOnly
+		if err := h.cycle(mode, plan(pct(90), gc.Safe, gc.Safe), nil, nil).Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(h.origins) != 0 || h.x.ran != nil {
+			t.Errorf("%s: level 0 started a run: %v", mode, h.origins)
+		}
+		if h.goals[0].IncludeReview {
+			t.Errorf("%s: level 0 planned with REVIEW", mode)
+		}
+		if !strings.Contains(h.log.String(), `msg="analysis only (safety level 0): nothing deleted" trigger=`) ||
+			!strings.Contains(h.log.String(), `would_delete=2 estimate=300B`) {
+			t.Errorf("%s: log\n%s", mode, h.log.String())
+		}
+	}
+	// Below WARNING, level 0 says so, as level 1 does.
+	h := newHarness()
+	h.level = AnalysisOnly
+	_ = h.cycle(DiskPressure, plan(pct(10), gc.Safe), nil, nil).Run(context.Background())
+	if !strings.Contains(h.log.String(), "disk below the warning threshold") {
+		t.Errorf("log\n%s", h.log.String())
+	}
+}
+
+func TestCycleLevel2TakesReview(t *testing.T) {
+	for _, mode := range []Mode{Daily, DiskPressure} {
+		h := newHarness()
+		h.level = PolicyApproved
+		if err := h.cycle(mode, plan(pct(90), gc.Safe, gc.Review), nil, nil).Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if !h.goals[0].IncludeReview || h.goals[0].All != (mode != DiskPressure) {
+			t.Errorf("%s: goal %+v", mode, h.goals[0])
+		}
+		if h.x.ran == nil || len(h.origins) != 1 || h.origins[0].SafetyLevel != 2 {
+			t.Errorf("%s: ran %v, origins %+v", mode, h.x.ran != nil, h.origins)
+		}
+	}
+	// Never PROTECTED or EXTERNAL, even at level 2.
+	for _, class := range []gc.Class{gc.Protected, gc.External} {
+		h := newHarness()
+		h.level = PolicyApproved
+		_ = h.cycle(Daily, plan(nil, gc.Safe, class), nil, nil).Run(context.Background())
+		if h.x.ran != nil || !strings.Contains(h.log.String(), "safety_level=2 candidate=image:b class="+string(class)) {
+			t.Errorf("%s ran at level 2\n%s", class, h.log.String())
+		}
+	}
+}
