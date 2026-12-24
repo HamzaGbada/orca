@@ -88,3 +88,39 @@ func TestRunOutcome(t *testing.T) {
 		t.Errorf("end record %v", end)
 	}
 }
+
+func TestRunOfTheDaemonAlwaysAborts(t *testing.T) {
+	// gc.on_error says continue; nobody is there to decide: abort.
+	d := newDocker("c1", "old", "img", "vol")
+	d.refuse["old"] = errors.New("conflict: container is in use")
+	daemon := Origin{Version: "test", Mode: ModeDaemon, Trigger: "daily", SafetyLevel: 2}
+	e := New(d, d, d, &fakePlanner{d: d, checker: fakeChecker{}}, d, d.audit, daemon, testPolicy(Continue))
+	e.now, e.sleep = d.tick, d.sleep
+	ops, err := e.Run(context.Background(), mixedPlan())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := statuses(ops); got != "c1-name=COMPLETED old-name=FAILED img-name=ABORTED vol-name=ABORTED" {
+		t.Errorf("statuses %s", got)
+	}
+	if run := d.audit.records[0]; run["on_error"] != "abort" || run["mode"] != "daemon" || run["trigger"] != "daily" || run["safety_level"] != float64(2) {
+		t.Errorf("run record %v", run)
+	}
+}
+
+func TestRunTakesTheRunLock(t *testing.T) {
+	d := newDocker("c1", "old", "img", "vol")
+	d.audit.busy["gc.lock"] = true // another orca is deleting
+	ops, err := newExecutor(d).Run(context.Background(), mixedPlan())
+	if ops != nil || err == nil || err.Error() != "another orca run is deleting (gc.lock): nothing was deleted, try again later" ||
+		len(d.removals()) != 0 || d.audit.name != "" {
+		t.Fatalf("run beside another: %v %v, removals %v, log %q", ops, err, d.removals(), d.audit.name)
+	}
+	delete(d.audit.busy, "gc.lock")
+	if _, err := newExecutor(d).Run(context.Background(), mixedPlan()); err != nil {
+		t.Fatal(err)
+	}
+	if d.audit.locks != 1 || d.audit.held != 0 {
+		t.Errorf("locks taken %d, held after the run %d", d.audit.locks, d.audit.held)
+	}
+}

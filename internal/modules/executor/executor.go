@@ -125,8 +125,12 @@ type Executor struct {
 // New returns an executor that removes through r, reads resources through
 // i, watches changes through ev, re-plans through p, measures freed space
 // through d (nil: not measured) and keeps the run's audit log in s; o says
-// what started the run, pol how to handle failures.
+// what started the run, pol how to handle failures (a ModeDaemon run
+// always aborts).
 func New(r remover.Remover, i Inspector, ev Events, p Planner, d Disk, s journal.Store, o Origin, pol Policy) *Executor {
+	if o.Mode == ModeDaemon {
+		pol.OnError = Abort
+	}
 	return &Executor{remover: r, inspect: i, events: ev, planner: p, disk: d, store: s, origin: o, policy: pol, now: time.Now, sleep: sleep}
 }
 
@@ -164,7 +168,9 @@ const alreadyGone = "already removed by someone else"
 
 // Check refuses a plan this executor must not run, before anything is
 // touched: one without a deletion set, one failing gc.Plan.CheckOrder, one
-// made on another daemon (or data root, or storage driver). It takes the
+// made on another daemon (or data root, or storage driver); and any plan
+// while an earlier run's log is unfinished (a crash), until orca recover
+// has reconciled it: nothing is deleted on top of an unknown state. It takes the
 // first fresh look at Docker for that; Run calls it, and a caller may call
 // it first, e.g. before asking for confirmation: the look is then kept, and
 // taken again only if Docker reported a relevant change meanwhile.
@@ -178,6 +184,12 @@ func (e *Executor) Check(ctx context.Context, p gc.Plan) error {
 	if _, err := operations(p); err != nil {
 		return err
 	}
+	switch log, err := unfinished(e.store); {
+	case err != nil:
+		return err
+	case log != "":
+		return fmt.Errorf("an earlier run did not finish (%s): run orca recover first", log)
+	}
 	if err := e.current(ctx); err != nil {
 		return fmt.Errorf("validation: %w", err)
 	}
@@ -187,13 +199,17 @@ func (e *Executor) Check(ctx context.Context, p gc.Plan) error {
 	return nil
 }
 
+// runLock is held in the audit log's store by the run deleting now.
+const runLock = "gc.lock"
+
 // Run carries out the plan's deletion set, transaction-like: each
 // operation is validated, its resource snapshotted, removed and verified
 // before the next one starts, in the plan's deletion order. Never a bulk
 // loop of removals.
 //
-// The plan is checked first (Check); a plan that fails it is refused and
-// nothing is touched. Then:
+// Only one run deletes at a time on a store (the run lock); another one is
+// refused. The plan is checked first (Check); a plan that fails it is
+// refused and nothing is touched. Then:
 //   - an operation waiting for one that did not complete is SKIPPED (an
 //     image whose container could not be removed is kept), and the others
 //     go on, unless the error policy is Abort: then the first FAILED
@@ -210,6 +226,15 @@ func (e *Executor) Check(ctx context.Context, p gc.Plan) error {
 //
 // It returns every operation in its final status.
 func (e *Executor) Run(ctx context.Context, p gc.Plan) ([]Operation, error) {
+	// One deleting run at a time, whatever started it.
+	lock, err := e.store.Lock(runLock)
+	switch {
+	case errors.Is(err, journal.ErrBusy):
+		return nil, fmt.Errorf("another orca run is deleting (%s): nothing was deleted, try again later", runLock)
+	case err != nil:
+		return nil, fmt.Errorf("run lock: %w: nothing was deleted", err)
+	}
+	defer lock.Close()
 	if err := e.Check(ctx, p); err != nil {
 		return nil, err
 	}
@@ -227,7 +252,7 @@ func (e *Executor) Run(ctx context.Context, p gc.Plan) ([]Operation, error) {
 	if e.log, err = e.store.Create(e.runID + ".jsonl"); err != nil {
 		return nil, fmt.Errorf("audit log: %w: nothing was deleted", err)
 	}
-	e.writeRun(p, len(ops))
+	e.writeRun(p, ops)
 	if e.logErr != nil {
 		e.log.Close()
 		return nil, fmt.Errorf("audit log %s: %w: nothing was deleted", e.log.Path(), e.logErr)

@@ -3,15 +3,24 @@
 package jsonl
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"syscall"
 
 	"github.com/HamzaGbada/orca/internal/extensions/journal"
 )
 
 // Dir is a directory of journal files. It is created (mode 0700) with the
-// first journal; files are 0600, as they name the host's resources.
+// first journal; files are 0600, as they name the host's resources. A
+// journal in use holds an exclusive flock on its file, which the system
+// releases when the process ends, even if it is killed.
 type Dir string
 
 var _ journal.Store = Dir("")
@@ -25,7 +34,94 @@ func (d Dir) Create(name string) (journal.Journal, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := lock(f); err != nil {
+		f.Close()
+		return nil, err
+	}
 	return file{f}, nil
+}
+
+func (d Dir) Names() ([]string, error) {
+	entries, err := os.ReadDir(string(d))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		if e.Type().IsRegular() {
+			names = append(names, e.Name())
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+func (d Dir) Open(name string) (journal.Journal, [][]byte, error) {
+	f, err := os.OpenFile(filepath.Join(string(d), name), os.O_RDWR|os.O_APPEND, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := lock(f); err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	records, err := read(f)
+	if err != nil {
+		f.Close()
+		return nil, nil, fmt.Errorf("%s: %w", f.Name(), err)
+	}
+	return file{f}, records, nil
+}
+
+// Lock holds the file name (created empty if missing) with an flock.
+func (d Dir) Lock(name string) (io.Closer, error) {
+	if err := os.MkdirAll(string(d), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(string(d), name), os.O_RDONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lock(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func lock(f *os.File) error {
+	err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return fmt.Errorf("%s: %w", f.Name(), journal.ErrBusy)
+	}
+	return err
+}
+
+// read returns the records of f. A line that is not JSON is a record cut
+// short by a crash: it is left out, now and in later reads. If it is the
+// last line, its newline is written, so the next record starts on a line
+// of its own.
+func read(f *os.File) ([][]byte, error) {
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	lines := bytes.Split(b, []byte("\n"))
+	if last := lines[len(lines)-1]; len(last) > 0 {
+		if _, err := f.Write([]byte("\n")); err != nil {
+			return nil, err
+		}
+	}
+	var records [][]byte
+	for _, l := range lines[:len(lines)-1] {
+		if json.Valid(l) {
+			records = append(records, l)
+		}
+	}
+	return records, nil
 }
 
 type file struct{ f *os.File }

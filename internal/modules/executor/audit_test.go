@@ -18,6 +18,7 @@ var testOrigin = Origin{Version: "0.4.0-test", Mode: "execute", PlanFile: "/plan
 // Docker's calls ("audit start op-002"), so tests can check it was written
 // before the removal call.
 type fakeAudit struct {
+	*memStore // the logs of earlier runs
 	d         *fakeDocker
 	createErr error
 	failAt    int // this Append (1-based) fails

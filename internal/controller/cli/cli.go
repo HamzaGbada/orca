@@ -23,6 +23,8 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/inventory"
 	"github.com/HamzaGbada/orca/internal/modules/layers"
+	"github.com/HamzaGbada/orca/internal/modules/pressure"
+	"github.com/HamzaGbada/orca/internal/modules/scheduler"
 	"github.com/HamzaGbada/orca/internal/modules/storage"
 )
 
@@ -51,6 +53,12 @@ type Services struct {
 	// NewExecutor returns an executor for one deleting run of orca gc,
 	// started as o says (for the audit log).
 	NewExecutor func(ctx context.Context, o executor.Origin) (Executor, error)
+	// Recover reconciles the audit logs of runs that did not finish
+	// (executor.Recover), as orca version.
+	Recover func(ctx context.Context, version string) ([]executor.Recovery, error)
+	// Scheduler is when orca daemon runs GC; Disk, the pressure thresholds.
+	Scheduler scheduler.Config
+	Disk      pressure.Thresholds
 	// ConfigSource is the configuration file in use, "" for defaults.
 	ConfigSource string
 	Close        func() error
@@ -125,6 +133,8 @@ var commands = []command{
 		args: []string{"<old.json>", "<new.json>"}, offline: true},
 	{name: "gc", summary: "Garbage collection: --dry-run, --plan, --execute <plan> or --interactive", flags: gcCmd},
 	{name: "explain", summary: "Explain why a resource is or is not a GC candidate", flags: explainCmd, args: []string{"<resource>"}},
+	{name: "daemon", summary: "Run GC on a schedule (scheduler: in the config): SAFE resources only, no confirmation", flags: daemonCmd},
+	{name: "recover", summary: "Reconcile a GC run that did not finish (a crash) with Docker; deletes nothing", flags: recoverCmd},
 }
 
 // Run executes the command line args (without the program name) and returns
@@ -240,7 +250,9 @@ func usage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: orca <command> [flags]")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Orca inspects Docker storage. Every command is read-only, except orca gc")
-	fmt.Fprintln(w, "--interactive and --execute, which delete only after you confirm.")
+	fmt.Fprintln(w, "--interactive and --execute, which delete only after you confirm, and orca")
+	fmt.Fprintln(w, "daemon, which deletes SAFE resources on its own only once scheduler.enabled is")
+	fmt.Fprintln(w, "set in the configuration. orca recover writes only to orca's own audit logs.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Commands:")
 	for _, c := range commands {

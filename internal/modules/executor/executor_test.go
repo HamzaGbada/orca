@@ -97,7 +97,7 @@ func newDocker(ids ...string) *fakeDocker {
 	d := &fakeDocker{live: map[string]Snapshot{}, refuse: map[string]error{}, stays: map[string]bool{},
 		vanish: map[string]bool{}, inspectErr: map[string]error{}, flaky: map[string][]error{},
 		tookEffect: map[string]bool{}, clock: t0.Add(daemonAhead)}
-	d.audit = &fakeAudit{d: d}
+	d.audit = &fakeAudit{d: d, memStore: newMemStore()}
 	for _, id := range ids {
 		d.live[id] = Snapshot{Names: []string{id + "-name"}, Size: 100, State: "exited"}
 	}

@@ -9,16 +9,24 @@ import (
 // Origin says what started a run, for the audit log.
 type Origin struct {
 	Version  string `json:"orca_version"`
-	Mode     string `json:"mode"`                // "execute", "interactive"
+	Mode     string `json:"mode"`                // "execute", "interactive", ModeDaemon
 	PlanFile string `json:"plan_file,omitempty"` // --execute's plan file
+	Trigger  string `json:"trigger,omitempty"`   // a daemon run's: "daily", "disk-pressure WARNING 87.0%"...
+	// SafetyLevel is a daemon run's level (1 or 2: level 0 never deletes).
+	SafetyLevel int `json:"safety_level,omitempty"`
 }
 
+// ModeDaemon is the mode of a run nobody confirmed (orca daemon). It
+// always stops at the first failure: nobody is there to decide.
+const ModeDaemon = "daemon"
+
 // The audit log of a run (S3-019) is one journal of records, each synced
-// to disk as it is written: a run record, then for each operation a start
-// record right before its removal call (none if it never got there) and an
-// operation record once it ends, then an end record. A run that stopped
-// half-way (a crash) has a start record without its operation record, or no
-// end record.
+// to disk as it is written: a run record (listing every operation, in
+// order), then for each operation a start record right before each removal
+// call (none if it never got there) and an operation record once it ends,
+// then an end record. A run that stopped half-way (a crash) has no end
+// record; orca recover (recover.go) then closes it with reconciled records
+// and a recovered record.
 
 type runRecord struct {
 	Record    string    `json:"record"` // "run"
@@ -29,6 +37,15 @@ type runRecord struct {
 	Retry      retryRecord `json:"retry"`
 	Plan       planRecord  `json:"plan"`
 	Operations int         `json:"operations"`
+	// Order lists the operations, in deletion order.
+	Order []orderEntry `json:"order"`
+}
+
+type orderEntry struct {
+	ID       string  `json:"id"`
+	Type     gc.Type `json:"type"`
+	Resource string  `json:"resource"` // the Docker ID
+	Name     string  `json:"name"`
 }
 
 type planRecord struct {
@@ -109,9 +126,13 @@ func (e *Executor) logFailed() string {
 	return "the audit log could not be written: " + e.logErr.Error()
 }
 
-func (e *Executor) writeRun(p gc.Plan, ops int) {
+func (e *Executor) writeRun(p gc.Plan, ops []*Operation) {
 	now := e.now()
-	e.write(runRecord{Record: "run", RunID: e.runID, Timestamp: now, Origin: e.origin, Operations: ops,
+	order := make([]orderEntry, len(ops))
+	for i, op := range ops {
+		order[i] = orderEntry{ID: op.ID, Type: op.ResourceType, Resource: op.DockerID, Name: op.Name}
+	}
+	e.write(runRecord{Record: "run", RunID: e.runID, Timestamp: now, Origin: e.origin, Operations: len(ops), Order: order,
 		OnError: e.policy.OnError, Retry: retryRecord{Attempts: e.policy.Retry.Attempts, Backoff: e.policy.Retry.Backoff.String()},
 		Plan: planRecord{GeneratedAt: p.GeneratedAt, Snapshot: p.Inventory.Snapshot, PolicyVersion: p.Policy.Version,
 			Daemon: p.Daemon, Goal: p.Selection.Goal}})

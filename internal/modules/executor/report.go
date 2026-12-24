@@ -73,15 +73,19 @@ func newReport(p gc.Plan, ops []*Operation, started, ended time.Time, before, af
 			r.Protected++
 		}
 	}
-	switch {
-	case r.Failed+r.Aborted == 0:
-		r.Outcome = Success
-	case r.Completed > 0:
-		r.Outcome = PartialSuccess
-	default:
-		r.Outcome = Failure
-	}
+	r.Outcome = outcome(r.Completed, r.Failed, r.Aborted)
 	return r
+}
+
+func outcome(completed, failed, aborted int) string {
+	switch {
+	case failed+aborted == 0:
+		return Success
+	case completed > 0:
+		return PartialSuccess
+	default:
+		return Failure
+	}
 }
 
 // usage reads the disk for the report; nil when not measured. Reading is

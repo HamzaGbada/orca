@@ -64,14 +64,14 @@ flowchart LR
 | | 11 | [Greedy selection until the target](#11-greedy-selection-until-the-target) | Done, except stopping on the measured free space |
 | | 12 | [Disk pressure](#12-disk-pressure) | levels and the required amount done, the rest Sprint 3 |
 | | 13 | [Deleting in a safe order](#13-deleting-in-a-safe-order) | Done |
-| | 14 | [Check again, delete, verify](#14-check-again-delete-verify) | Done, with the audit log, the error policy and retries; recovery Sprint 3 |
-| | 15 | [Modes and safety levels](#15-modes-and-safety-levels) | modes done, safety levels Sprint 3 |
+| | 14 | [Check again, delete, verify](#14-check-again-delete-verify) | Done, with the audit log, the error policy, retries and crash recovery |
+| | 15 | [Modes and safety levels](#15-modes-and-safety-levels) | modes and levels 0–2 done; levels 3–4 later |
 | 5. Smarter decisions | 16 | [Rules and their priority](#16-rules-and-their-priority) | partly done, the rest Sprint 4 |
 | | 17 | [The heat model](#17-the-heat-model) | Sprint 4 |
 | | 18 | [Project budgets](#18-project-budgets) | Sprint 4 |
 | | 19 | [Build cache lifecycle](#19-build-cache-lifecycle) | partly done, the rest Sprint 4 |
 | | 20 | [Generations](#20-generations) | Sprint 4 |
-| | 21 | [Limits for automatic runs](#21-limits-for-automatic-runs) | Sprint 4 |
+| | 21 | [Limits for automatic runs](#21-limits-for-automatic-runs) | lock, stop on error, Level 1 done; per-run limits Sprint 4 |
 | 6. Research | 22 | [Removing single layers](#22-removing-single-layers) | Experimental (Sprint 5) |
 | End | | [Ideas Orca rejects](#ideas-orca-rejects), [The ten safety rules](#the-ten-safety-rules), [Open questions for the team](#open-questions-for-the-team), [Questions for students](#questions-for-students), [Glossary](#glossary) | |
 
@@ -1434,7 +1434,8 @@ deletion fails, Orca continues with the rest, except what must wait for it
 (`gc.on_error: continue`, the default), or stops (`abort`); the report says
 `SUCCESS`, `PARTIAL SUCCESS` or `FAILED`. A transient failure (Docker not
 answering, a dropped connection, a busy mount) is retried after a new
-check (`gc.retry`). `orca recover` is **Sprint 3** (§31 of its plan).
+check (`gc.retry`). A run that did not finish (a crash) is reconciled with
+Docker by `orca recover`, which never deletes; deletion waits until it has.
 
 ### 15. Modes and safety levels
 
@@ -1464,18 +1465,21 @@ flowchart LR
 
 | Level | What it may delete |
 |---|---|
-| 0 | nothing: analysis only |
-| 1 | the safe Docker reclaimables. **The default for automatic runs.** |
-| 2 | resources that a rule explicitly allows |
-| 3 | stronger cleanup |
-| 4 | experimental features |
+| 0 | nothing: analysis only (`orca daemon` plans and logs) |
+| 1 | the safe Docker reclaimables (SAFE candidates). **The default for automatic runs.** |
+| 2 | also REVIEW candidates that the deletion policy allows |
+| 3 | stronger cleanup (not defined yet: refused) |
+| 4 | experimental features (not defined yet: refused) |
 
 At every level, Orca never touches running containers (no version 1 code
 does), never deletes bind-mount data, deletes volumes only when a rule
 allows it, and never touches `overlay2` directly.
 
-**Status:** the modes are **Done** (`internal/controller/cli/gc.go`). The
-safety levels are **Sprint 3** (§33, §35, §36 of its plan).
+**Status:** the modes are **Done** (`internal/controller/cli/gc.go`).
+`orca daemon` (`internal/modules/scheduler`) runs after an explicit
+`scheduler.enabled: true`, at `scheduler.level` 0, 1 (default) or 2:
+**Done**. Levels 3 and 4 are refused until something defines them
+(Sprint 4 and 5).
 
 ---
 
@@ -1744,7 +1748,11 @@ Automatic runs use Safety Level 1 only, unless the config says otherwise.
 **Why.** If something goes wrong in an automatic run, the damage is limited
 to one small batch.
 
-**Status: Sprint 4** (§11 of its plan).
+**Status:** partly **Done** with `orca daemon`: one GC at a time (the
+`gc.lock` run lock), stop at the first error (`on_error: abort` forced),
+Level 1 by default (`scheduler.level`), and `gc.max_deletion` as the per-run
+byte cap. Object-count
+and run-time limits are **Sprint 4** (§11 of its plan).
 
 ---
 

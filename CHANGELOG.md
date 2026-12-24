@@ -28,6 +28,31 @@ change CLI output and JSON fields.
   after a failed attempt is COMPLETED ("gone after a failed attempt").
   The audit log gains `retry` records, `attempt` in `start` records, and
   `attempts`/`failed_attempts` in `operation` records.
+- **`orca recover`**: reconciles a run that did not finish (a crash, a
+  kill) with Docker as it is now. An operation stopped during its removal is
+  COMPLETED if its resource is gone, ABORTED if it is still there; one never
+  started is ABORTED. It closes the log with `reconciled` records and a
+  `recovered` record holding the run's recalculated totals and outcome. It
+  never deletes or resumes anything; logs of a run still going are left
+  alone. `--json` available.
+- **`orca daemon`**: garbage collection on a schedule, `scheduler.mode`
+  `daily` or `weekly` (at `scheduler.at`, on `scheduler.day`) or
+  `disk-pressure` (every `scheduler.interval`, at WARNING or above, down to
+  `disk.target`). It starts only with `scheduler.enabled: true`, deletes
+  only what `scheduler.level` allows within `gc.max_deletion`, always
+  stops at the first failure, and skips cycles while a run is unfinished.
+  Logs to stderr (`--json`: JSON lines). The audit log records
+  `mode: daemon` and the `trigger`. Example systemd unit in
+  `configs/systemd/`.
+- **Safety levels** for `orca daemon` (`scheduler.level`): 0 plans and logs
+  only, 1 (default) deletes SAFE candidates, 2 also REVIEW candidates the
+  deletion policy allows; never PROTECTED or EXTERNAL. Levels 3 and 4 are
+  refused until defined. Recorded as `safety_level` in the audit log.
+- One deleting run at a time: every deleting run holds `gc.lock` in the
+  history directory; another one is refused.
+- A deleting run holds an exclusive lock (`flock`) on its audit log, which
+  tells a crashed run from one still running; the run record lists its
+  operations (`order`).
 
 ### Changed
 
@@ -36,6 +61,10 @@ change CLI output and JSON fields.
   operations.
 - The per-operation table after a run is replaced by the GC report; every
   operation is still in `--json` and the audit log.
+- `orca gc --execute` and `--interactive` refuse while an earlier run's
+  audit log is unfinished: "an earlier run did not finish (<log>): run orca
+  recover first". (If a crashed run is left by orca 0.4.0, run
+  `orca recover` once.)
 - A removal that fails transiently is no longer FAILED at once: it is
   retried (see Retries). `--set gc.retry.attempts=1` keeps v0.4.0's
   behaviour.

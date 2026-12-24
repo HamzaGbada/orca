@@ -347,8 +347,9 @@ after, and whether the Docker state and the policy are the same.
 Both deleting modes:
 
 - **Need a terminal.** With stdin piped or redirected from a file, nothing
-  is deleted. There is no flag to skip the confirmation (automatic runs come
-  with the scheduler and its safety levels).
+  is deleted. There is no flag to skip the confirmation; the only way to
+  delete without one is `orca daemon` ([§12](#12-scheduled-gc-orca-daemon)),
+  enabled in the configuration.
 - **Refuse a plan file before asking**: no deletion set, a set that fails the
   [§8](#8-deletion-set) check (a hand-edited file), or a file made on another
   daemon, data root or storage driver (`daemon.id`; files without it, made
@@ -405,14 +406,42 @@ each line synced to disk before the run goes on:
 
 | `record` | When | Fields |
 |---|---|---|
-| `run` | before the first operation | `run_id`, `timestamp`, `orca_version`, `mode` (`execute`, `interactive`), `plan_file`, `on_error`, `retry` (`attempts`, `backoff`), `plan` (`generated_at`, `snapshot`, `policy_version`, `daemon`, `goal`), `operations` |
+| `run` | before the first operation | `run_id`, `timestamp`, `orca_version`, `mode` (`execute`, `interactive`), `plan_file`, `on_error`, `retry` (`attempts`, `backoff`), `plan` (`generated_at`, `snapshot`, `policy_version`, `daemon`, `goal`), `operations` (how many), `order` (each one: `id`, `type`, `resource`, `name`, in deletion order) |
 | `start` | right before each removal call | `timestamp`, `id`, `operation`, `resource`, `name`, `attempt` |
 | `retry` | after a transient failure, before the wait | `timestamp`, `id`, `attempt` (the one that failed), `error`, `wait` |
 | `operation` | when an operation ends, whatever its status | `timestamp`, `id`, `operation` (`remove_image`…), `type`, `resource` (the Docker ID), `name`, `size` (the plan's estimate), `score`, `reason` (why the plan chose it), `status`, `recovered`, `recovered_from`, `why` (skipped or aborted, or "gone after a failed attempt"), `race`, `error`, `attempts`, `failed_attempts`, `snapshot` |
 | `end` | after the last operation | `timestamp` and the GC report: `outcome`, `started_at`, `ended_at`, `before` and `after` (`used`, `free`; absent when not measured), `deleted` and `recovered_by_type` (by type), `recovered` (measured bytes), `unmeasured`, `completed`, `skipped`, `failed`, `aborted`, `protected` |
+| `reconciled` | written by `orca recover`, for each operation unfinished at a crash | `timestamp`, `id`, `type`, `resource`, `name`, `status` (`COMPLETED`: gone now; `ABORTED`: still present, or never started), `why` |
+| `recovered` | written by `orca recover`, last | `timestamp`, `orca_version`, `finished` (operations that ended before the crash), the run's totals recalculated (`completed`, `failed`, `skipped`, `aborted`) and its `outcome` |
 
 A `start` without its `operation` record means the run stopped during that
 removal call (a crash); a missing `end`, that it stopped before the end.
+
+**Crash recovery** (`orca recover`). While a run goes on, it holds an
+exclusive lock (`flock`) on its log; the system releases it when the
+process ends, however it ends (a crash, `kill -9`). A log with neither an
+`end` nor a `recovered` record, and not held, is a run that did not finish.
+`orca recover` reconciles each one with Docker as it is now:
+
+- an operation with its `operation` record finished before the crash, and
+  is counted as it ended;
+- one stopped during its removal call (a `start` record only) is looked
+  up: gone means `COMPLETED` (the call took effect, or something removed it
+  since); still present means `ABORTED`, not removed;
+- one listed in the run record's `order` but never started is `ABORTED`.
+
+It then closes the log with `reconciled` records and a `recovered` record,
+and prints the run's recalculated result. It never deletes or resumes
+anything: what is still there is decided again by a new plan. If a
+resource can't be inspected (Docker unreachable), nothing is written, and
+recover can be run again. Logs held by a running orca are left alone. Logs
+of orca 0.4.0 have no `order`: their operations that never started are not
+known. A record cut short by the crash is left out.
+
+**Deletion waits for recovery.** While a log is unfinished (or can't be
+read), `orca gc --execute` and `--interactive` refuse before asking for
+confirmation: "an earlier run did not finish (<log>): run orca recover
+first".
 
 **No audit log, no deletion.** If the log can't be created or its first
 record written, nothing is deleted. If a write fails later, the run stops
@@ -421,3 +450,57 @@ remaining operations are ABORTED, and the command fails.
 
 A refused or cancelled run (wrong confirmation, plan from another daemon)
 writes no log: nothing was attempted.
+
+## 12. Scheduled GC (orca daemon)
+
+`orca daemon` runs garbage collection on its own until it is stopped
+(SIGTERM, Ctrl-C). It is the only way orca deletes with nobody confirming,
+so:
+
+- **It starts only with `scheduler.enabled: true`** in the configuration
+  (or `--set`): that setting replaces the typed confirmation.
+- **Only what its safety level allows** (`scheduler.level`): every cycle
+  takes a fresh look at Docker, makes a new plan, and selects within
+  `gc.max_deletion`:
+
+  | Level | What a cycle deletes |
+  |---|---|
+  | 0 | nothing: it plans and logs what it would delete (count, estimate) |
+  | 1 (default) | SAFE candidates |
+  | 2 | SAFE candidates, then REVIEW ones the deletion policy allows (as `orca gc --include-review`: `gc.<type>.enabled`, `min_score`, project rules; volumes only with `gc.volumes.enabled`) |
+  | 3, 4 | not available yet (aggressive cleanup, experimental): refused in the configuration |
+
+  Never PROTECTED or EXTERNAL candidates, at any level. A deletion set
+  holding a class the level doesn't allow is refused. The level applies to
+  `orca daemon` only; it is recorded in its logs and audit log
+  (`safety_level`).
+- **Each deletion is the executor's**, exactly as for `orca gc --execute`:
+  checked again right before each removal, verified, written to the audit
+  log (`mode: daemon`, `trigger`: `daily`, `weekly` or
+  `disk-pressure WARNING 87.0%`, `safety_level`). It **always stops at the first failure**
+  (`on_error` is `abort`, whatever `gc.on_error` says).
+- **One deleting run at a time**: every deleting run, manual or scheduled,
+  holds the lock `gc.lock` in the history directory; another one is refused
+  ("another orca run is deleting"). This covers runs sharing a history
+  directory (the same user, or the same `history.dir`).
+- **Never on top of a crash**: while an earlier run is unfinished, each
+  cycle is refused and logged ("run orca recover first") until a person has
+  run `orca recover`.
+
+When it runs (`scheduler.mode`):
+
+| Mode | When | What it selects |
+|---|---|---|
+| `daily` | every day at `scheduler.at` (local time, default 03:00) | every candidate the level allows |
+| `weekly` | every `scheduler.day` (default sunday) at `scheduler.at` | every candidate the level allows |
+| `disk-pressure` | at start, then every `scheduler.interval` (default 15m, 1m to 24h) | nothing below the WARNING threshold (`disk.warning`); otherwise allowed candidates until `disk.target` |
+
+Times follow the calendar (a daylight-saving change keeps 03:00). The clock
+is read at least every minute, so a machine that slept past a due time runs
+once when it wakes. `disk-pressure` needs the disk usage of a local daemon:
+on a remote one the daemon stops with an error.
+
+It logs to stderr (`--json`: JSON lines): start, each next due time, each
+run's trigger, outcome, counts, recovered space and audit log, and why a
+cycle deleted nothing. A failed cycle is logged and the daemon goes on.
+`configs/systemd/orca-daemon.service` is an example unit.

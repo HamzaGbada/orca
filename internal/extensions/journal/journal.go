@@ -3,11 +3,32 @@
 // crash leaves an exact trace of what was done.
 package journal
 
-// Store creates journals.
+import (
+	"errors"
+	"io"
+)
+
+// ErrBusy is returned (wrapped) by Open when another process holds the
+// journal: its run is still going.
+var ErrBusy = errors.New("journal in use by another process")
+
+// Store creates journals, and reopens them after a crash.
 type Store interface {
 	// Create starts a new journal called name. It never opens an existing
-	// one: two runs never share a journal.
+	// one: two runs never share a journal. The journal is held (locked)
+	// until Close, or until the process ends, however it ends.
 	Create(name string) (Journal, error)
+	// Names lists the store's journals, sorted. A store not created yet
+	// has none.
+	Names() ([]string, error)
+	// Open holds an existing journal, as Create does, to append to it,
+	// and returns the records it holds (one JSON value each). A record
+	// cut short by a crash is left out, then and in later reads, and the
+	// next record starts after it. ErrBusy if another process holds it.
+	Open(name string) (Journal, [][]byte, error)
+	// Lock takes the lock called name, until Close or the end of the
+	// process; ErrBusy if another process holds it.
+	Lock(name string) (io.Closer, error)
 }
 
 // Journal is one append-only journal.
@@ -17,5 +38,6 @@ type Journal interface {
 	Append(record any) error
 	// Path tells people where the journal is, e.g. a file path.
 	Path() string
+	// Close releases the journal.
 	Close() error
 }

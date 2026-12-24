@@ -83,6 +83,8 @@ orca plan --json > plan.json            # save a plan; compare later with orca p
 orca gc --plan                          # write the deletion set to gc-plan-<time>.json to review
 orca gc --execute gc-plan-<time>.json   # delete it, after you type DELETE <size>
 orca gc --interactive                   # Delete? [y/N] for each candidate, then delete the approved ones
+orca recover                            # after a crash mid-run: reconcile its log with Docker (deletes nothing)
+orca daemon                             # GC on a schedule (scheduler: in the config, off by default), safety level 1: SAFE only
 orca report                             # what Docker uses and what could be reclaimed
 orca report --summary                   # the short version
 orca volumes --sort size                # every volume, largest first: kind, safety state, reason
@@ -165,14 +167,19 @@ this.
 Orca never deletes files from `/var/lib/docker`. Filesystem access is read-only
 and used for measurement only. Deletion goes through the Docker API only, one
 resource per call, never forced, and only from `orca gc --interactive` or
-`orca gc --execute`, after a confirmation typed on a terminal. Right before
+`orca gc --execute`, after a confirmation typed on a terminal, or from
+`orca daemon` once `scheduler.enabled: true` is set, and then only what its
+safety level allows (by default SAFE resources only, never PROTECTED or
+EXTERNAL ones), stopping at the first failure. Right before
 each removal Orca looks at Docker again and skips what changed since the
 plan (now in use, recreated, protected, or no longer allowed by your current
 configuration); it removes only stopped containers, and verifies each
 removal. A plan file made on another Docker daemon is refused. Every deleting
 run writes an audit log (`gc-run-<time>.jsonl`, each line synced to disk as
 it happens, so a crash leaves an exact trace), and nothing is deleted if it
-can't be written. Tests enforce
+can't be written. After a crash, nothing more is deleted until
+`orca recover` has reconciled that trace with Docker; it never resumes the
+run. Tests enforce
 that every other command is read-only, and that only the executor can reach
 the removal calls (`tests/architecture_test.go`,
 [ADR 0002](docs/adr/0002-deletion-boundary.md)).

@@ -8,6 +8,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/HamzaGbada/orca/internal/config"
 	"github.com/HamzaGbada/orca/internal/controller/cli"
@@ -51,6 +52,8 @@ func Connect(ctx context.Context, opts cli.Options) (*cli.Services, error) {
 		Storage:      storage.NewService(dc, fs),
 		Inventory:    collector,
 		GC:           gc.NewService(collector, cfg.GC),
+		Scheduler:    cfg.Scheduler,
+		Disk:         cfg.Disk,
 		ConfigSource: cfg.Source,
 		Close:        dc.Close,
 		// The Remover reaches the executor only when a deleting run asks
@@ -64,14 +67,22 @@ func Connect(ctx context.Context, opts cli.Options) (*cli.Services, error) {
 			if info.Local() {
 				disk = executor.NewDisk(fs, info.DataRoot)
 			}
-			history := cfg.HistoryDir
-			if history == "" {
-				history = config.DefaultHistoryDir(os.Geteuid() == 0)
-			}
 			return executor.New(dc, executor.NewInspector(dc), dc, executor.NewPlanner(collector, cfg.GC), disk,
-				jsonl.Dir(history), o, cfg.Failures), nil
+				history(cfg), o, cfg.Failures), nil
+		},
+		// No Remover: recovery never deletes.
+		Recover: func(ctx context.Context, version string) ([]executor.Recovery, error) {
+			return executor.Recover(ctx, history(cfg), executor.NewInspector(dc), version, time.Now)
 		},
 	}, nil
+}
+
+// history is where the audit logs are kept.
+func history(cfg config.Config) jsonl.Dir {
+	if cfg.HistoryDir != "" {
+		return jsonl.Dir(cfg.HistoryDir)
+	}
+	return jsonl.Dir(config.DefaultHistoryDir(os.Geteuid() == 0))
 }
 
 // resolveHost turns --host into a daemon target: empty keeps the default

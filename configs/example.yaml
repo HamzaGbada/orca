@@ -108,6 +108,21 @@ gc:
 # history:
 #   dir: /var/lib/orca/history
 
+# orca daemon: garbage collection on its own, with nobody confirming. It
+# deletes only what its safety level allows, never PROTECTED or EXTERNAL
+# candidates, within gc.max_deletion; it stops at the first failure, and
+# waits while an earlier run is unfinished (orca recover). It refuses to
+# start unless enabled.
+scheduler:
+  enabled: false
+  level: 1                         # 0: plan and log only; 1: SAFE candidates; 2: also REVIEW
+                                   # ones the deletion policy allows (3 and 4: not available yet)
+  mode: daily                      # daily, weekly or disk-pressure
+  at: "03:00"                      # daily and weekly: local time
+  day: sunday                      # weekly
+  interval: 15m                    # disk-pressure: how often the disk is checked (1m to 24h);
+                                   # runs at WARNING or above, until disk.target
+
 # Named Docker daemons, used with --host <name> (none by default). See
 # docs/remote.md.
 # hosts:

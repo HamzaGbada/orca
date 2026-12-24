@@ -10,6 +10,7 @@ import (
 
 	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
+	"github.com/HamzaGbada/orca/internal/modules/scheduler"
 )
 
 func TestParseEmptyIsDefault(t *testing.T) {
@@ -466,5 +467,50 @@ func TestParseRetry(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if cfg, err = Load("", "gc.retry.attempts=1"); err != nil || cfg.Failures.Retry.Attempts != 1 {
 		t.Errorf("--set gc.retry.attempts=1: %+v %v", cfg.Failures.Retry, err)
+	}
+}
+
+func TestParseScheduler(t *testing.T) {
+	if cfg, _ := Parse(nil); cfg.Scheduler != scheduler.Default || cfg.Scheduler.Enabled || cfg.Scheduler.Level != scheduler.SafeOnly {
+		t.Errorf("default %+v", cfg.Scheduler)
+	}
+	cfg, err := Parse([]byte("scheduler:\n  enabled: true\n  mode: weekly\n  at: \"22:30\"\n  day: Friday\n  interval: 1h\n"))
+	want := scheduler.Config{Enabled: true, Level: scheduler.SafeOnly, Mode: scheduler.Weekly, At: scheduler.Clock{Hour: 22, Minute: 30}, Day: time.Friday, Interval: time.Hour}
+	if err != nil || cfg.Scheduler != want {
+		t.Errorf("set: %+v %v", cfg.Scheduler, err)
+	}
+	if cfg, err := Parse([]byte("scheduler:\n  mode: disk-pressure\n")); err != nil || cfg.Scheduler.Mode != scheduler.DiskPressure || cfg.Scheduler.Interval != 15*time.Minute {
+		t.Errorf("mode only: %+v %v", cfg.Scheduler, err)
+	}
+	for level, want := range map[string]scheduler.Level{"0": scheduler.AnalysisOnly, "1": scheduler.SafeOnly, "2": scheduler.PolicyApproved} {
+		if cfg, err := Parse([]byte("scheduler:\n  level: " + level + "\n")); err != nil || cfg.Scheduler.Level != want {
+			t.Errorf("level %s: %+v %v", level, cfg.Scheduler, err)
+		}
+	}
+	for in, msg := range map[string]string{
+		"level: 3":         "scheduler.level: 3 (aggressive cleanup) is not available yet: use 0, 1 or 2",
+		"level: 4":         "scheduler.level: 4 (experimental) is not available yet: use 0, 1 or 2",
+		"level: 5":         "scheduler.level: 5 is not a safety level (0, 1 or 2)",
+		"level: -1":        "scheduler.level: -1 is not a safety level (0, 1 or 2)",
+		"mode: hourly":     `scheduler.mode: "hourly" is not daily, weekly or disk-pressure`,
+		`at: "25:00"`:      `scheduler.at: "25:00" is not a time of day (HH:MM, e.g. 03:00)`,
+		"at: 3am":          `scheduler.at: "3am" is not a time of day`,
+		"day: someday":     `scheduler.day: "someday" is not a day of the week (e.g. sunday)`,
+		"interval: 30s":    "scheduler.interval: 30s is not between 1m and 24h",
+		"interval: 2d":     "scheduler.interval: 48h0m0s is not between 1m and 24h",
+		"enabled: perhaps": "cannot unmarshal",
+	} {
+		if _, err := Parse([]byte("scheduler:\n  " + in + "\n")); err == nil || !strings.Contains(err.Error(), msg) {
+			t.Errorf("%s: %v, want %q", in, err, msg)
+		}
+	}
+	for _, in := range []string{"interval: 1m", "interval: 24h", "day: saturday", `at: "00:00"`, `at: "23:59"`} {
+		if _, err := Parse([]byte("scheduler:\n  " + in + "\n")); err != nil {
+			t.Errorf("%s: %v", in, err)
+		}
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if cfg, err := Load("", "scheduler.enabled=true", "scheduler.mode=disk-pressure"); err != nil || !cfg.Scheduler.Enabled || cfg.Scheduler.Mode != scheduler.DiskPressure {
+		t.Errorf("--set: %+v %v", cfg.Scheduler, err)
 	}
 }

@@ -3,11 +3,13 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +24,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/extensions/remover"
 	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
+	"github.com/HamzaGbada/orca/internal/modules/scheduler"
 )
 
 // throwaway are resources the test creates for itself, all named after a
@@ -363,4 +366,243 @@ func checkAuditLog(t *testing.T, path, dir string, ops int) {
 		t.Errorf("records %v, want 1 run, %d start, %d operation, 1 end", count, ops, ops)
 	}
 	t.Logf("audit log %s: %d records", path, len(lines))
+}
+
+// TestRecoverOnRealDocker plants the log of a run killed during the
+// removal of the test's container, then recovers it through bootstrap, as
+// orca recover does. Nothing is deleted at any point.
+func TestRecoverOnRealDocker(t *testing.T) {
+	e := connect(t)
+	ctx := context.Background()
+	w := newThrowaway(t, e)
+	cid, err := dockerCLI(t, "inspect", "-f", "{{.Id}}", w.container)
+	if err != nil {
+		t.Fatal(cid)
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	history := filepath.Join(state, "orca", "history")
+	if err := os.MkdirAll(history, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gone := w.token + "-never-existed"
+	log := filepath.Join(history, "gc-run-2026-12-22-100000.000.jsonl")
+	lines := []string{
+		`{"record":"run","run_id":"gc-run-2026-12-22-100000.000","timestamp":"2026-12-22T10:00:00Z","operations":3,"order":[` +
+			`{"id":"op-001","type":"volume","resource":"` + gone + `","name":"` + gone + `"},` +
+			`{"id":"op-002","type":"container","resource":"` + cid + `","name":"` + w.container + `"},` +
+			`{"id":"op-003","type":"image","resource":"` + w.image + `","name":"` + w.tags[0] + `"}]}`,
+		`{"record":"start","id":"op-001","operation":"remove_volume","resource":"` + gone + `","name":"` + gone + `","attempt":1}`,
+		`{"record":"start","id":"op-002","operation":"remove_container","resource":"` + cid + `","name":"` + w.container + `","attempt":1}`,
+	}
+	if err := os.WriteFile(log, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc, err := bootstrap.Connect(ctx, cli.Options{Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	a, err := svc.GC.Analyze(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Select(gc.Goal{All: true})
+	a.Plan.Selection.Candidates = nil // never run: Check only
+	x, err := svc.NewExecutor(ctx, executor.Origin{Version: "integration", Mode: "execute"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := x.Check(ctx, a.Plan); err == nil || !strings.Contains(err.Error(), "an earlier run did not finish ("+log+")") {
+		t.Fatalf("check with an unfinished run: %v", err)
+	}
+
+	rs, err := svc.Recover(ctx, "integration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) != 1 || rs[0].State != executor.Recovered || rs[0].Log != log || len(rs[0].Operations) != 3 {
+		t.Fatalf("recover %+v", rs)
+	}
+	for i, want := range []executor.Status{executor.Completed, executor.Aborted, executor.Aborted} {
+		if op := rs[0].Operations[i]; op.Status != want {
+			t.Errorf("%s %s: %s (%s), want %s", op.Type, op.Name, op.Status, op.Why, want)
+		}
+	}
+	if out, err := dockerCLI(t, "inspect", "-f", "{{.Id}}", w.container); err != nil || out != cid {
+		t.Fatalf("the container is gone: %s %v", out, err)
+	}
+	if imageGone(t, e, w.image) {
+		t.Fatal("the image is gone")
+	}
+	b, err := os.ReadFile(log)
+	if err != nil || !strings.Contains(string(b), `"record":"recovered"`) || !strings.HasPrefix(string(b), strings.Join(lines, "\n")) {
+		t.Errorf("log after recover:\n%s", b)
+	}
+	if err := x.Check(ctx, a.Plan); err != nil {
+		t.Errorf("check after recover: %v", err)
+	}
+	if rs, err := svc.Recover(ctx, "integration"); err != nil || len(rs) != 0 {
+		t.Errorf("second recover: %+v %v", rs, err)
+	}
+}
+
+// TestDaemonCycleOnRealDocker runs one scheduled cycle, as orca daemon
+// does, with its plans cut down to the test's own resources: only the SAFE
+// ones (Level 1) may go, the others must stay.
+func TestDaemonCycleOnRealDocker(t *testing.T) {
+	e := connect(t)
+	ctx := context.Background()
+	w := newThrowaway(t, e)
+	cid, err := dockerCLI(t, "inspect", "-f", "{{.Id}}", w.container)
+	if err != nil {
+		t.Fatal(cid)
+	}
+	ours := map[string]bool{"image:" + w.image: true, "container:" + cid: true, "volume:" + w.volume: true}
+	for _, id := range w.cache {
+		ours["buildcache:"+id] = true
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	svc, err := bootstrap.Connect(ctx, cli.Options{Timeout: 10 * time.Second, Overrides: []string{
+		"gc.review.recent=0", "gc.stopped_container_retention=0", "gc.build_cache_retention=0",
+		"scheduler.enabled=true", "scheduler.mode=daily",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	cycle, classes, selected, log := ourCycle(svc, ours)
+	if err := cycle.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("classes %v, selected %v\n%s", classes, *selected, log.String())
+	if !slices.Contains(*selected, "container:"+cid) {
+		t.Fatalf("the stopped container (%s) was not selected", classes["container:"+cid])
+	}
+	for _, id := range *selected {
+		if classes[id] != gc.Safe {
+			t.Errorf("selected %s, which is %s", id, classes[id])
+		}
+	}
+	if !strings.Contains(log.String(), `msg="gc run finished" trigger=daily outcome=SUCCESS`) {
+		t.Errorf("log:\n%s", log.String())
+	}
+	if _, err := dockerCLI(t, "inspect", w.container); err == nil {
+		t.Error("the SAFE container is still there")
+	}
+	// What is not SAFE stays.
+	if classes["volume:"+w.volume] != gc.Safe {
+		if out, err := dockerCLI(t, "volume", "inspect", w.volume); err != nil {
+			t.Errorf("the %s volume is gone: %s", classes["volume:"+w.volume], out)
+		}
+	}
+	if classes["image:"+w.image] != gc.Safe && imageGone(t, e, w.image) {
+		t.Errorf("the %s image is gone", classes["image:"+w.image])
+	}
+	// The audit log says who deleted.
+	logs, _ := filepath.Glob(filepath.Join(state, "orca", "history", "gc-run-*.jsonl"))
+	if len(logs) != 1 {
+		t.Fatalf("audit logs %v", logs)
+	}
+	b, _ := os.ReadFile(logs[0])
+	if !strings.Contains(string(b), `"mode":"daemon","trigger":"daily"`) || !strings.Contains(string(b), `"on_error":"abort"`) {
+		t.Errorf("run record: %s", strings.SplitN(string(b), "\n", 2)[0])
+	}
+}
+
+// ourCycle is orca daemon's cycle on svc, with its plans cut down to the
+// test's own resources (ours); it records their classes, what was
+// selected, and the log.
+func ourCycle(svc *cli.Services, ours map[string]bool) (scheduler.Cycle, map[string]gc.Class, *[]string, *bytes.Buffer) {
+	classes := map[string]gc.Class{}
+	selected := new([]string)
+	log := new(bytes.Buffer)
+	return scheduler.Cycle{
+		Config: svc.Scheduler, Disk: svc.Disk, Version: "integration", Log: slog.New(slog.NewTextHandler(log, nil)),
+		Plan: func(ctx context.Context, g gc.Goal) (gc.Plan, error) {
+			a, err := svc.GC.Analyze(ctx)
+			if err != nil {
+				return gc.Plan{}, err
+			}
+			a.Select(g)
+			for _, c := range a.Plan.Candidates {
+				if ours[c.ID] {
+					classes[c.ID] = c.Class
+				}
+			}
+			var set []string
+			for _, id := range a.Plan.Selection.Candidates {
+				if ours[id] { // the guard: never anything but the test's
+					set = append(set, id)
+				}
+			}
+			*selected = set
+			return a.Plan.Subset(set), nil
+		},
+		NewExecutor: func(ctx context.Context, o executor.Origin) (scheduler.Executor, error) {
+			return svc.NewExecutor(ctx, o)
+		},
+	}, classes, selected, log
+}
+
+// TestDaemonLevelsOnRealDocker: level 0 deletes nothing; level 2 also
+// takes the REVIEW image and volume the policy allows.
+func TestDaemonLevelsOnRealDocker(t *testing.T) {
+	e := connect(t)
+	ctx := context.Background()
+	w := newThrowaway(t, e)
+	cid, err := dockerCLI(t, "inspect", "-f", "{{.Id}}", w.container)
+	if err != nil {
+		t.Fatal(cid)
+	}
+	ours := map[string]bool{"image:" + w.image: true, "container:" + cid: true, "volume:" + w.volume: true}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	connectAt := func(level string) *cli.Services {
+		svc, err := bootstrap.Connect(ctx, cli.Options{Timeout: 10 * time.Second, Overrides: []string{
+			"gc.review.recent=0", "gc.stopped_container_retention=0", "gc.volumes.enabled=true",
+			"scheduler.enabled=true", "scheduler.mode=daily", "scheduler.level=" + level,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { svc.Close() })
+		return svc
+	}
+
+	cycle, _, selected, log := ourCycle(connectAt("0"), ours)
+	if err := cycle.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), "analysis only (safety level 0): nothing deleted") || len(*selected) == 0 {
+		t.Errorf("level 0: selected %v\n%s", *selected, log.String())
+	}
+	if _, err := dockerCLI(t, "inspect", w.container); err != nil || imageGone(t, e, w.image) {
+		t.Fatal("level 0 deleted something")
+	}
+
+	cycle, classes, selected, log := ourCycle(connectAt("2"), ours)
+	if err := cycle.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("classes %v, selected %v\n%s", classes, *selected, log.String())
+	for _, id := range []string{"image:" + w.image, "volume:" + w.volume} {
+		if classes[id] != gc.Review || !slices.Contains(*selected, id) {
+			t.Errorf("level 2: %s (%s) not selected", id, classes[id])
+		}
+	}
+	if !strings.Contains(log.String(), `msg="gc run finished" trigger=daily outcome=SUCCESS`) {
+		t.Errorf("log:\n%s", log.String())
+	}
+	if !imageGone(t, e, w.image) {
+		t.Error("level 2 left the REVIEW image")
+	}
+	if out, err := dockerCLI(t, "volume", "inspect", w.volume); err == nil {
+		t.Errorf("level 2 left the REVIEW volume: %s", out)
+	}
 }

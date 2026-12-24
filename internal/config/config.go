@@ -28,6 +28,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/pressure"
+	"github.com/HamzaGbada/orca/internal/modules/scheduler"
 	"github.com/HamzaGbada/orca/internal/modules/volumes"
 	"github.com/HamzaGbada/orca/internal/shared/duration"
 )
@@ -51,6 +52,8 @@ type Config struct {
 	// Failures is how a deleting run handles a failed removal: gc.on_error
 	// and gc.retry.
 	Failures executor.Policy
+	// Scheduler is when orca daemon runs GC on its own.
+	Scheduler scheduler.Config
 	// HistoryDir holds the audit logs of deleting runs; "" for the default
 	// (DefaultHistoryDir).
 	HistoryDir string
@@ -75,8 +78,9 @@ func Default() Config {
 			ProtectedPatterns: append([]string{}, volumes.DefaultPolicy.ProtectedPatterns...),
 			ProtectedProjects: append([]string{}, volumes.DefaultPolicy.ProtectedProjects...),
 		},
-		GC:       gc.DefaultPolicy(),
-		Failures: executor.DefaultPolicy,
+		GC:        gc.DefaultPolicy(),
+		Failures:  executor.DefaultPolicy,
+		Scheduler: scheduler.Default,
 	}
 }
 
@@ -137,6 +141,14 @@ type file struct {
 	History *struct {
 		Dir *string `yaml:"dir"`
 	} `yaml:"history"`
+	Scheduler *struct {
+		Enabled  *bool   `yaml:"enabled"`
+		Level    *int    `yaml:"level"`
+		Mode     *string `yaml:"mode"`
+		At       *string `yaml:"at"`
+		Day      *string `yaml:"day"`
+		Interval *dur    `yaml:"interval"`
+	} `yaml:"scheduler"`
 }
 
 // typeRule is the deletion rule of one resource type (gc.<type>,
@@ -433,6 +445,11 @@ func Parse(data []byte) (Config, error) {
 		}
 		cfg.HistoryDir = dir
 	}
+	if s := f.Scheduler; s != nil {
+		if err := parseScheduler(&cfg.Scheduler, s.Enabled, s.Level, s.Mode, s.At, s.Day, (*time.Duration)(s.Interval)); err != nil {
+			return Config{}, err
+		}
+	}
 	if len(f.Hosts) > 0 {
 		cfg.Hosts = make(map[string]Host, len(f.Hosts))
 		for name, h := range f.Hosts {
@@ -447,6 +464,52 @@ func Parse(data []byte) (Config, error) {
 }
 
 // validateHost checks a named host and expands "~/" in its TLS path.
+func parseScheduler(c *scheduler.Config, enabled *bool, level *int, mode, at, day *string, interval *time.Duration) error {
+	setIf(&c.Enabled, enabled)
+	if level != nil {
+		switch l := scheduler.Level(*level); l {
+		case scheduler.AnalysisOnly, scheduler.SafeOnly, scheduler.PolicyApproved:
+			c.Level = l
+		case 3:
+			return errors.New("scheduler.level: 3 (aggressive cleanup) is not available yet: use 0, 1 or 2")
+		case 4:
+			return errors.New("scheduler.level: 4 (experimental) is not available yet: use 0, 1 or 2")
+		default:
+			return fmt.Errorf("scheduler.level: %d is not a safety level (0, 1 or 2)", *level)
+		}
+	}
+	if mode != nil {
+		switch m := scheduler.Mode(*mode); m {
+		case scheduler.Daily, scheduler.Weekly, scheduler.DiskPressure:
+			c.Mode = m
+		default:
+			return fmt.Errorf("scheduler.mode: %q is not daily, weekly or disk-pressure", *mode)
+		}
+	}
+	if at != nil {
+		clock, err := scheduler.ParseClock(*at)
+		if err != nil {
+			return fmt.Errorf("scheduler.at: %w", err)
+		}
+		c.At = clock
+	}
+	if day != nil {
+		d := time.Sunday
+		for d <= time.Saturday && !strings.EqualFold(d.String(), *day) {
+			d++
+		}
+		if d > time.Saturday {
+			return fmt.Errorf("scheduler.day: %q is not a day of the week (e.g. sunday)", *day)
+		}
+		c.Day = d
+	}
+	setIf(&c.Interval, interval)
+	if c.Interval < time.Minute || c.Interval > 24*time.Hour {
+		return fmt.Errorf("scheduler.interval: %s is not between 1m and 24h", c.Interval)
+	}
+	return nil
+}
+
 func validateHost(name string, h Host) (Host, error) {
 	if name == "" || strings.Contains(name, "://") || strings.ContainsAny(name, " \t") {
 		return h, fmt.Errorf("hosts: invalid name %q (a name, not a URL)", name)

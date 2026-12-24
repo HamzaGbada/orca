@@ -1240,3 +1240,271 @@ Released version at the time: v0.4.0; under `[Unreleased]`.
 
 - Step 76 (S3-021): `orca recover`, reading the audit log of an
   interrupted run.
+
+## Part 13: Crash recovery, S3-021 (step 76) (2026-12-23)
+
+Released version at the time: v0.4.0; under `[Unreleased]`.
+
+### Decisions (made with the user)
+
+- **Append recovery to the crashed run's own log**: `reconciled` records,
+  then a `recovered` record. One file tells the whole story; orca only
+  appends.
+- **File lock** tells a crashed run from a running one: a deleting run
+  holds an exclusive `flock` on its log, which the system releases however
+  the process ends. A held log is left alone.
+- **Deleting commands refuse until recovered**: "an earlier run did not
+  finish (<log>): run orca recover first". Read-only commands are
+  unaffected.
+- **The run record lists every operation** (`order`), so operations that
+  never started are known. Logs of orca 0.4.0 are reconciled from their
+  start records only.
+
+### Implemented
+
+- **Journal contract** (`extensions/journal`): `Names`, `Open` (hold an
+  existing journal, return its records; `ErrBusy` if another process
+  holds it), and `Create` now holds the journal until Close.
+- **JSONL driver**: `flock(LOCK_EX|LOCK_NB)` on Create and Open; `Names`
+  (regular files, sorted; none if the directory doesn't exist); `Open`
+  reads the records and skips lines that are not JSON (records cut short
+  by a crash). If the last line was cut, it writes the missing newline so
+  the next record starts a line of its own.
+- **Executor** (`recover.go`):
+  - `Recover(ctx, store, inspector, version, now)` reads each
+    `gc-run-*.jsonl`. A log that has an `end` or `recovered` record is
+    done. A held log is `running`. Otherwise:
+    - operations with an `operation` record finished, and count with
+      their status;
+    - operations with a `start` record only are inspected: gone means
+      COMPLETED, present means ABORTED;
+    - operations in `order` that never started are ABORTED, with no
+      Docker call.
+  - It writes the reconciled records and the `recovered` record (the
+    run's recalculated totals and outcome). If anything can't be
+    inspected, nothing is written (state `failed`, "run orca recover
+    again").
+  - `Check` refuses while `unfinished(store)` finds a log (or can't read
+    one). Recover takes no Remover.
+  - `outcome()` is now shared by the report and the recovery totals. The
+    run record has `order`.
+- **Bootstrap**: `Services.Recover`, plus a `history(cfg)` helper shared
+  with NewExecutor.
+- **CLI**: `orca recover [--json]`. It prints, for each log, the
+  reconciled operations and the recalculated result, then "Nothing was
+  deleted or resumed" and, if anything was not removed, "make a new plan
+  … (orca gc --plan)". It exits 1 if a log could not be recovered. The
+  usage text says recover writes only to orca's own audit logs.
+- The guide's items: persistent operation state (the audit log with
+  `order` and `start` records), detect incomplete GC (no end record, not
+  held), reconcile Docker state, mark completed and interrupted operations
+  (`reconciled`), recalculate GC state (the run's totals and outcome; the
+  next plan always takes a fresh look at Docker), never blindly resume
+  (recover never deletes; deletion waits for it).
+- Docs: `docs/gc-planning.md` §11 (recovery, the gate, audit table),
+  `docs/deletion-strategy.md`, `README.md` (command, Safety), `CHANGELOG.md`.
+
+### Bug found by the smoke test
+
+Running the built binary twice against a log with a record cut short
+showed the second `orca recover` failing with "line 3 is not a JSON record".
+The newline written after the cut record turned it into a complete invalid
+line, which made the recovered log unreadable, and the gate would then
+have refused deletion for good. The driver now skips non-JSON lines in
+every read. That is safe in every case:
+- a lost `operation` record gets the resource inspected again;
+- a lost `end` record gets the run reconciled;
+- a lost `run` record reads as "no run record".
+
+`TestDirReadsAfterACrash` covers the second read.
+
+### Verification
+
+- Driver: `TestDirLocksJournals`, `TestDirLockOfAnotherProcess` (a real
+  child process holds the lock, then is killed: the lock is released),
+  `TestDirReadsAfterACrash` (cut record, reread, names).
+- Executor (`recover_test.go`, on logs cut from a real run's records):
+  - `TestRecover`: the container still present, or gone; the records
+    written; never recovered twice.
+  - `TestRecoverLeavesOtherLogsAlone`, `TestRecoverBeforeAnyRemoval`,
+    `TestRecoverAfterTheLastOperation`, `TestRecoverALogOfOrca040`.
+  - `TestRecoverFailures`: Docker can't say, unreadable, no run record,
+    can't write.
+  - `TestCheckRefusesWhileARunIsUnfinished`, `TestRunLogListsItsOperations`.
+- CLI: `TestRecoverCommand`, `TestRecoverCommandOutcomes`.
+- Integration (real Docker): `TestRecoverOnRealDocker` plants a crashed
+  log naming the test's own `orca-it-*` container, image and a volume that
+  never existed. Check refuses; Recover gives COMPLETED (the missing
+  volume), ABORTED (the container), ABORTED (the image, never started);
+  the container and image are still there; Check passes after; a second
+  recover finds nothing. All integration tests pass; no `orca-it-*`
+  resource left.
+- Smoke: the built binary with temporary `XDG_STATE_HOME` and
+  `XDG_CONFIG_HOME`; the user's history was never touched.
+- Cross-compiles for linux and darwin, amd64 and arm64 (`flock` on both).
+- **Mutation checks**: 27 rules broken on purpose, 27 caught (2 first
+  broke the build, and were redone).
+- Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`, integration tests: all pass.
+
+### Next
+
+- Step 77 (S3-022): the automatic GC scheduler (`orca daemon` /
+  `orca schedule`: daily, weekly, disk pressure).
+
+## Part 14: Automatic GC scheduler, S3-022 (step 77) (2026-12-24)
+
+Released version at the time: v0.4.0; under `[Unreleased]`.
+
+### Decisions (made with the user)
+
+- **Level 1 only, built in**: scheduled runs delete SAFE candidates only,
+  within `gc.max_deletion`. Configurable levels 0–4 are step 78.
+- **`orca daemon`, a foreground process**, kept up by systemd or launchd
+  (example unit shipped). Sprint 4's daemon (step 105) extends it.
+- **Daily and weekly runs select every SAFE candidate**; disk-pressure runs
+  check every `scheduler.interval`, run at WARNING or above, and free down
+  to `disk.target`.
+- **Unattended safety**: `scheduler.enabled: true` is required (the guide's
+  "bypassed only through explicit configuration"); `on_error: abort` is
+  always used; one deleting run at a time (a lock); while a run is
+  unfinished, every cycle is skipped and logged until a person runs
+  `orca recover`.
+
+### Implemented
+
+- **`internal/modules/scheduler`** (new; no Docker, no Remover):
+  - `Config` (`Enabled`, `Mode`, `At`, `Day`, `Interval`), `Default`
+    (disabled; daily at 03:00).
+  - `Next`: calendar days, so a daylight-saving change keeps the time of
+    day.
+  - `Run`: the wait loop. It naps at most a minute and rereads the wall
+    clock, so a machine that slept past a due time runs once when it
+    wakes; disk-pressure checks at once.
+  - `Sleep`, `ParseClock`.
+  - `Cycle.Run`: a fresh plan (goal "all", or "target" for disk-pressure;
+    never `IncludeReview`); the pressure check; a refusal if the deletion
+    set holds anything not SAFE; then the executor with
+    `Origin{Mode: daemon, Trigger}`. Everything is logged with `slog`. It
+    returns only `ErrNoDisk`, which ends the daemon (disk-pressure on a
+    remote daemon).
+- **Executor**: `ModeDaemon` forces `Abort`; `Origin.Trigger`; `Run` holds
+  the run lock `gc.lock` (journal `Store.Lock`) from start to end, and
+  another run is refused ("another orca run is deleting (gc.lock): nothing
+  was deleted").
+- **Journal / JSONL**: `Lock(name)`, an flocked lock file (0600).
+- **Config**: the `scheduler:` section (mode, `at` HH:MM, `day` name,
+  `interval` 1m to 24h), documented with its defaults in
+  `configs/example.yaml`.
+- **CLI**: `orca daemon` (refuses unless enabled; text or `--json` logs on
+  stderr; exits 0 when stopped); usage text; `Services.Scheduler` and
+  `Services.Disk`.
+- `configs/systemd/orca-daemon.service`.
+- Docs: `docs/gc-planning.md` §12 (new) and §11, `docs/deletion-strategy.md`
+  (strategies 15 and 21), `README.md`, `CHANGELOG.md`.
+
+### Verification
+
+- Scheduler:
+  - `TestNext`: daily and weekly, year end, both daylight-saving changes
+    in Europe/Paris.
+  - `TestParseClock`.
+  - `TestRun`, `TestRunAfterASuspend`, `TestRunDiskPressure`,
+    `TestRunStopsDuringACycle` (fake wall clock).
+  - `TestCycleDeletesSafeCandidates`, `TestCycleDiskPressure` (below
+    WARNING, each level, remote), `TestCycleDeletesNothing` (empty set,
+    not SAFE, planning fails), `TestCycleRunOutcomes`.
+- Executor: `TestRunOfTheDaemonAlwaysAborts`, `TestRunTakesTheRunLock`.
+- Driver: `TestDirLock`. Config: `TestParseScheduler`.
+- CLI: `TestDaemonNeedsTheOptIn`, `TestDaemonStartsAndStops`,
+  `TestDaemonDiskPressureStart`.
+- Integration (real Docker): `TestDaemonCycleOnRealDocker` runs one daily
+  cycle through bootstrap, with the plans cut to the test's own resources.
+  Only the SAFE container was deleted; the REVIEW image and volume stayed;
+  the audit log says `mode: daemon`, `trigger: daily`, `on_error: abort`.
+  All integration tests pass; no `orca-it-*` resource left.
+- Smoke: the built binary refuses without the opt-in. Enabled (daily, the
+  run time six hours away, temporary state and config directories), it
+  starts, logs the next run and stops cleanly on SIGTERM (exit 0). Nothing
+  ran against the real host.
+- **Mutation checks**: 23 rules broken on purpose, 23 caught.
+  - The first run crashed the machine: "due time repeats" made the
+    fake-clock test loop without end. The interrupted run had left that
+    mutation in `schedule.go`; it was restored from its backup.
+  - The scheduler tests now fail fast past 20 cycles, and the helper runs
+    each mutation with a timeout.
+  - "No opt-in needed" was first caught only by the timeout; its test now
+    has a 1s deadline and fails at once.
+- Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`, integration tests, cross-compiles: all pass.
+
+### Known limits
+
+- The run lock and the crash gate cover runs that share a history
+  directory: run the daemon and manual `orca gc` as the same user, or set
+  the same `history.dir`.
+- Per-run object-count and run-time limits are Sprint 4 (§11.1).
+
+### Next
+
+- Step 78: automatic GC safety levels 0–4, Level 1 by default.
+
+## Part 15: Automatic GC safety levels (step 78) (2026-12-24)
+
+Released version at the time: v0.4.0; under `[Unreleased]`.
+
+### Decisions (made with the user)
+
+- **Level 2 = SAFE + REVIEW the deletion policy allows**, the same path as
+  `orca gc --include-review` (type and project rules, `min_score`; volumes
+  only with `gc.volumes.enabled`). Never PROTECTED or EXTERNAL.
+- **Levels 3 and 4 are refused until defined**: nothing in orca backs
+  "aggressive" or "experimental" yet.
+- **`scheduler.level`, for `orca daemon` only**; default 1. Manual
+  `orca gc` keeps its own choices.
+- **Level 0 plans and logs only**: no executor, no audit log.
+
+### Implemented
+
+- `scheduler.Level` (`AnalysisOnly`, `SafeOnly`, `PolicyApproved`) and
+  `Level.Allows(class)`; `Config.Level`, default `SafeOnly`.
+- `Cycle.Run`: the plan's goal has `IncludeReview` from Level 2 up. Level 0
+  logs "analysis only (safety level 0): nothing deleted", what it would
+  delete, and the estimate. The guard refuses a deletion set holding a
+  class the level doesn't allow (it replaces the SAFE-only check). The
+  level goes to the executor's `Origin.SafetyLevel` (audit log
+  `safety_level`) and to the logs.
+- Config: `scheduler.level` (0, 1, 2; 3 and 4 "not available yet"; anything
+  else rejected), in `configs/example.yaml`.
+- CLI: `orca daemon`'s start log shows the configured level.
+- Docs: `docs/gc-planning.md` §12, `docs/deletion-strategy.md` (strategies
+  15 and 21), `README.md`, `CHANGELOG.md`.
+
+### Verification
+
+- Unit:
+  - scheduler: `TestLevelAllows`, `TestCycleLevel0OnlyLogs`,
+    `TestCycleLevel2TakesReview` (also: never PROTECTED or EXTERNAL),
+    and the existing cycle tests now at Level 1;
+  - config: levels and refusals in `TestParseScheduler`;
+  - executor: `safety_level` in the run record;
+  - CLI: the level in the start log.
+- Integration (real Docker), plans cut to the test's own resources:
+  - `TestDaemonLevelsOnRealDocker`: Level 0 selects but deletes nothing;
+    Level 2 (volumes allowed) deletes the SAFE container and the REVIEW
+    image and volume.
+  - `TestDaemonCycleOnRealDocker` (Level 1) still deletes only the SAFE
+    container.
+  - All integration tests pass; no `orca-it-*` resource left.
+- **Mutation checks**: 13 rules broken on purpose, 12 caught at first.
+  The survivor ("the start log always says level 1") is now caught, since
+  one CLI test runs at Level 2. One mutation first broke the build and was
+  redone. Now 13 of 13. The helper ran with its timeouts; nothing was left
+  mutated.
+- Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`, integration tests: all pass.
+
+### Next
+
+- Step 79: the formal "SAFE" definition as an executable predicate that
+  every execution path checks (06 §34).
