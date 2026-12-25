@@ -22,6 +22,17 @@ change CLI output and JSON fields.
   sharing it), `physical` (one shared total) or `logical` (split equally).
   The totals always add up to what Docker uses; image storage in layers of
   unknown size (without root) is shown as "unattributed images".
+- **Project budgets**: `projects.<name>.max_storage` sets a project's
+  storage budget. `orca projects --budgets` (and `--json`) lists the
+  budgeted projects, the most over budget first: budget, usage, use %,
+  over or within budget, and what the plan could reclaim of each;
+  `orca projects <name>` shows the project's budget. Budgets change no
+  plan unless `gc.budget_priority: true` (default false): then `orca plan`,
+  `orca gc` and `orca daemon` take the candidates an over-budget project
+  holds alone first, the most over budget first, within SAFE and within
+  REVIEW. A class never changes, and candidates other projects share are
+  never moved up. `orca explain` says when a candidate was ranked first;
+  plans in JSON carry it as `budget`.
 
 ## [0.5.0] - 2026-12-25
 

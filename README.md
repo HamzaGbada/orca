@@ -60,7 +60,7 @@ orca <command> [flags]
   graph       Dependency graph: interactive HTML page (default), JSON or DOT
                                          [--format html|json|dot] [-o <file>] [--open]
   projects    Storage and reclaimable space per project; one project's details [<project>]
-                                         [--sort size|reclaimable|name] [--reverse]
+                                         [--sort size|reclaimable|name] [--reverse] [--budgets]
   plan        GC plan: what could be reclaimed, what is protected, and why [--details]
   plan diff   Compare two saved plans          <old-plan> <new-plan>
   gc          Garbage collection: --dry-run (same as plan), --plan (write a plan file),
@@ -96,6 +96,7 @@ orca report                             # what Docker uses and what could be rec
 orca projects                           # the same per project (com.orca.project or Compose), largest first
 orca projects medical-saas              # one project: storage, reclaimable, what it shares, its resources
 orca projects --set project_accounting=logical   # split shared layers and volumes between projects
+orca projects --budgets                 # projects against projects.<name>.max_storage, the most over first
 orca report --summary                   # the short version
 orca volumes --sort size                # every volume, largest first: kind, safety state, reason
 orca volumes --sort last-used           # least recently used first

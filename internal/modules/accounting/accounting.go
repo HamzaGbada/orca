@@ -21,6 +21,7 @@
 package accounting
 
 import (
+	"cmp"
 	"slices"
 	"sort"
 	"strings"
@@ -96,6 +97,10 @@ type Project struct {
 	// it, counted as the report's Mode says.
 	Usage       Usage       `json:"usage"`
 	Reclaimable Reclaimable `json:"reclaimable"`
+	// Candidates are the SAFE and REVIEW candidates (IDs, in plan order)
+	// attributed to the project alone: removing one lowers its usage and
+	// no other project's.
+	Candidates []string `json:"candidates,omitempty"`
 }
 
 // Pool is storage held by exactly these projects (SharedPool mode).
@@ -196,15 +201,22 @@ func Account(inv inventory.Inventory, candidates []gc.Candidate, mode Mode) Repo
 		default:
 			continue // PROTECTED and EXTERNAL reclaim nothing
 		}
+		var owners []string
 		switch c.Type {
 		case gc.Container:
-			a.charge([]string{ctrProject[c.ResourceID]}, f, c.ReclaimableSize)
+			owners = []string{ctrProject[c.ResourceID]}
 		case gc.Image:
-			a.charge(imgOwners[c.ResourceID], f, c.ReclaimableSize)
+			owners = imgOwners[c.ResourceID]
 		case gc.Volume:
-			a.charge(volOwners[c.ResourceID], f, c.ReclaimableSize)
+			owners = volOwners[c.ResourceID]
 		case gc.BuildCache:
 			*f(nil, &a.cacheReclaim) += c.ReclaimableSize
+			continue
+		}
+		a.charge(owners, f, c.ReclaimableSize)
+		if len(owners) == 1 {
+			p := a.projects[owners[0]]
+			p.Candidates = append(p.Candidates, c.ID)
 		}
 	}
 
@@ -339,4 +351,62 @@ func add(u *Usage, r *Reclaimable, f field, size int64) {
 		return
 	}
 	*f(u, r) += size
+}
+
+// Budget is a project's storage against its limit
+// (projects.<name>.max_storage).
+type Budget struct {
+	Project string `json:"project"`
+	Limit   int64  `json:"limit"`
+	// Used is the project's usage, counted as the report's mode says; a
+	// lower bound when Unmeasured sizes are not counted.
+	Used       int64 `json:"used"`
+	Unmeasured int   `json:"unmeasured"`
+	// Ratio is Used / Limit: above 1, the project is over its budget.
+	Ratio float64 `json:"ratio"`
+	// Reclaimable is what the plan could free of the project.
+	Reclaimable Reclaimable `json:"reclaimable"`
+}
+
+// Over reports whether the project uses more than its budget.
+func (b Budget) Over() bool { return b.Used > b.Limit }
+
+// Budgets compares each budgeted project's usage with its limit, the most
+// over budget first. A budgeted project Docker holds nothing of uses 0.
+func Budgets(r Report, limits map[string]int64) []Budget {
+	bs := make([]Budget, 0, len(limits))
+	for name, limit := range limits {
+		b := Budget{Project: name, Limit: limit}
+		if i := slices.IndexFunc(r.Projects, func(p Project) bool { return p.Name == name }); i >= 0 {
+			p := r.Projects[i]
+			b.Used, b.Unmeasured, b.Reclaimable = p.Usage.Total(), p.Usage.Unmeasured, p.Reclaimable
+		}
+		b.Ratio = float64(b.Used) / float64(limit)
+		bs = append(bs, b)
+	}
+	slices.SortFunc(bs, func(a, b Budget) int {
+		if c := cmp.Compare(b.Ratio, a.Ratio); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Project, b.Project)
+	})
+	return bs
+}
+
+// Pressure gives each candidate attributed to an over-budget project alone
+// the project and its usage / budget; gc ranks those candidates first
+// within their class (gc.budget_priority). Another project's candidates,
+// and those several projects hold, get none.
+func Pressure(r Report, limits map[string]int64) map[string]gc.BudgetPressure {
+	pressure := map[string]gc.BudgetPressure{}
+	for _, b := range Budgets(r, limits) {
+		if !b.Over() {
+			continue
+		}
+		i := slices.IndexFunc(r.Projects, func(p Project) bool { return p.Name == b.Project })
+		for _, id := range r.Projects[i].Candidates {
+			pressure[id] = gc.BudgetPressure{Project: b.Project, Ratio: b.Ratio}
+		}
+	}
+	return pressure
 }

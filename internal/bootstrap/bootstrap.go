@@ -18,6 +18,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/drivers/jsonl"
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
 	"github.com/HamzaGbada/orca/internal/extensions/remover"
+	"github.com/HamzaGbada/orca/internal/modules/accounting"
 	"github.com/HamzaGbada/orca/internal/modules/discovery"
 	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
@@ -63,17 +64,27 @@ func Wire(cfg config.Config, dc Docker) *cli.Services {
 		LargeLogBytes: cfg.LargeLogBytes,
 		Volumes:       cfg.Volumes,
 	})
+	planner := gc.NewService(collector, cfg.GC)
+	if cfg.BudgetPriority && len(cfg.Budgets) > 0 {
+		planner.Pressure = func(inv inventory.Inventory, cands []gc.Candidate) map[string]gc.BudgetPressure {
+			return accounting.Pressure(accounting.Account(inv, cands, cfg.ProjectAccounting), cfg.Budgets)
+		}
+	}
 	return &cli.Services{
 		Discovery:    discovery.NewService(dc),
 		Layers:       layers.NewService(dc),
 		Storage:      storage.NewService(dc, fs),
 		Inventory:    collector,
-		GC:           gc.NewService(collector, cfg.GC),
+		GC:           planner,
 		Scheduler:    cfg.Scheduler,
 		Disk:         cfg.Disk,
 		ConfigSource: cfg.Source,
 		Accounting:   cfg.ProjectAccounting,
 		Close:        dc.Close,
+
+		Budgets:        cfg.Budgets,
+		BudgetPriority: cfg.BudgetPriority,
+
 		// The Remover reaches the executor only when a deleting run asks
 		// for one (ADR 0002, rule 4).
 		NewExecutor: func(ctx context.Context, o executor.Origin) (cli.Executor, error) {

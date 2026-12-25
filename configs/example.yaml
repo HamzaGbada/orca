@@ -57,6 +57,11 @@ gc:
     age: 0.3
     activity: 0.2
     ambiguity: 0.3
+  # Take the candidates of projects over their budget (projects.<name>.
+  # max_storage) first, the most over budget first: within SAFE, then within
+  # REVIEW, never changing a class. Off: budgets are only reported
+  # (orca projects --budgets).
+  budget_priority: false
 
   # Deletion policy: which SAFE and REVIEW candidates orca gc may delete. It
   # never changes a class; orca plan lists what it would skip, and
@@ -103,6 +108,9 @@ project_accounting: shared-pool
 # projects:
 #   medical-rag:
 #     protection: strict           # protect every container, image and volume (and what they use)
+#   experiments:
+#     max_storage: 30GB            # budget: orca projects --budgets compares the project's
+#                                  # usage (as project_accounting counts it) with it
 #   test-project:
 #     retention: 90d               # keep the project until 90d after its last activity
 #                                  # (like com.orca.retention; the longest of both wins)

@@ -533,3 +533,23 @@ func TestParseProjectAccounting(t *testing.T) {
 		t.Errorf("--set: %q %v", cfg.ProjectAccounting, err)
 	}
 }
+
+func TestParseBudgets(t *testing.T) {
+	if cfg, _ := Parse(nil); cfg.Budgets != nil || cfg.BudgetPriority {
+		t.Errorf("default: budgets %v, priority %v, want none and off", cfg.Budgets, cfg.BudgetPriority)
+	}
+	cfg, err := Parse([]byte("gc:\n  budget_priority: true\nprojects:\n  web:\n    max_storage: 5GB\n  db:\n    max_storage: 1MB\n    protection: strict\n  api:\n    retention: 30d\n"))
+	if err != nil || !cfg.BudgetPriority || len(cfg.Budgets) != 2 || cfg.Budgets["web"] != 5_000_000_000 || cfg.Budgets["db"] != 1_000_000 {
+		t.Errorf("budgets %v, priority %v, %v", cfg.Budgets, cfg.BudgetPriority, err)
+	}
+	if cfg.GC.Projects["db"].Protection != "strict" {
+		t.Errorf("a budget dropped the project's other keys: %+v", cfg.GC.Projects["db"])
+	}
+	if _, err := Parse([]byte("projects:\n  web:\n    max_storage: 0\n")); err == nil || err.Error() != "projects.web.max_storage must be positive" {
+		t.Errorf("max_storage 0: %v", err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if cfg, err := Load("", "projects.web.max_storage=2GB", "gc.budget_priority=true"); err != nil || cfg.Budgets["web"] != 2_000_000_000 || !cfg.BudgetPriority {
+		t.Errorf("--set: %v %v %v", cfg.Budgets, cfg.BudgetPriority, err)
+	}
+}

@@ -143,3 +143,33 @@ func TestProjectsErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectsBudgets(t *testing.T) {
+	if _, out, _ := runProjects(t, accounting.SharedPool, "--budgets"); !strings.Contains(out, "No project budgets (set projects.<name>.max_storage") {
+		t.Errorf("no budgets:\n%s", out)
+	}
+	if code, _, errOut := runProjects(t, accounting.SharedPool, "--budgets", "shop"); code != exitUsage || !strings.Contains(errOut, "--budgets lists every budget; leave out <project>") {
+		t.Errorf("--budgets <project>: exit %d, %q", code, errOut)
+	}
+
+	budgeted := func(ctx context.Context, o Options) (*Services, error) {
+		s, err := projectHost(accounting.SharedPool)(ctx, o)
+		s.Budgets = map[string]int64{"shop": 1000, "blog": 1_000_000}
+		return s, err
+	}
+	var out, errOut bytes.Buffer
+	if code := Run(context.Background(), []string{"projects", "--budgets", "--json"}, nil, &out, &errOut, budgeted); code != exitOK {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	var bs []accounting.Budget
+	if err := json.Unmarshal(out.Bytes(), &bs); err != nil || len(bs) != 2 || bs[0].Project != "shop" || !bs[0].Over() || bs[1].Project != "blog" || bs[1].Over() {
+		t.Errorf("--json: %s %v", out.String(), err)
+	}
+	out.Reset()
+	Run(context.Background(), []string{"projects", "--budgets"}, nil, &out, &errOut, budgeted)
+	for _, want := range []string{"\nshop ", "over budget", "\nblog ", "within budget", "project_accounting: shared-pool", "2 sizes unknown: usage is a lower bound"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("lacks %q:\n%s", want, out.String())
+		}
+	}
+}

@@ -163,3 +163,72 @@ Released version at the time: v0.5.0; under `[Unreleased]`.
 
 - Step 93: project budgets, violation detection, fair-share prioritization
   (report-only).
+
+## Part 3: project budgets and fair-share priority (step 93) (2026-12-25)
+
+Released version at the time: v0.5.0; under `[Unreleased]` (steps 91–92
+committed by the user as "sprint 4").
+
+### Decisions (made with the user)
+
+- **Report, ranking opt-in**: `orca projects --budgets` reports; plans
+  change only with `gc.budget_priority: true` (default false). Automatic
+  enforcement (GC on violation) stays deferred, as the guide says.
+- **Strict tiers**: within a class, candidates of over-budget projects
+  first, the most over budget first, then by score; never across classes.
+- **No `priority:` key**: the guide gives it no meaning; only
+  `projects.<name>.max_storage`.
+- **Usage as `project_accounting` counts it**, the same numbers as
+  `orca projects`.
+
+### Implemented
+
+- Config: `projects.<name>.max_storage` (positive size) → `Config.Budgets`;
+  `gc.budget_priority` → `Config.BudgetPriority`.
+- `accounting`: `Project.Candidates` (SAFE/REVIEW candidates attributed to
+  the project alone, in plan order); `Budget{Project, Limit, Used,
+  Unmeasured, Ratio, Reclaimable}` with `Over()` (Used > Limit);
+  `Budgets(report, limits)`, most over first; `Pressure(report, limits)`:
+  candidate ID → `gc.BudgetPressure{Project, Ratio}` for over-budget
+  projects' own candidates.
+- `gc`: `Candidate.Budget *BudgetPressure` (JSON `budget`); plan order is
+  class, then budget ratio, then score (`sortCandidates`, shared by
+  `assemble` and `Analysis.Prioritize`); `Prioritize` ignores ratios ≤ 1.
+  `Service.Pressure` hook, called after each analysis. gc does not import
+  accounting (accounting imports gc): bootstrap sets the hook when
+  `gc.budget_priority` is on and budgets exist, so `orca plan`, `orca gc`
+  and `orca daemon` (all through `Services.GC`) agree. The executor's
+  re-planning only re-checks safety and is order-independent: unchanged.
+- CLI: `orca projects --budgets` (table or `--json`; usage error with a
+  project name), a Budget row in `orca projects <name>`, an explain line
+  naming the project whose budget moved the candidate up (an unlabelled
+  image's owner is not its own label, so the project is carried in the
+  pressure, not taken from `Candidate.Project`).
+
+### Tests
+
+- Unit: `TestBudgetsAndPressure` (order, at-limit is within, a budget for
+  an absent project, shared candidates get no pressure, PROTECTED and
+  build cache are no project's), `TestPrioritize` (within class only,
+  REVIEW stays after SAFE at ratio 9, ratio 1 ignored, selection takes the
+  smaller over-budget image), `TestParseBudgets`, `TestProjectsBudgets`.
+- Through bootstrap on the in-memory Docker (`tests/budgets_test.go`):
+  report, one-project row, plan unchanged without the switch, shop's own
+  SAFE image first with it, the explain line.
+- Mutations: 15, all caught.
+- Smoke test, read-only, on the host (temporary XDG directories, budgets
+  through `--set`): medical-saas 153% and claim-denail-prediction 143%
+  over; with the switch, `--free 2GB` takes one medical-saas image instead
+  of three unrelated candidates.
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite (203.9 s), no
+  `orca-it-*` resource left.
+
+### Docs
+
+- `configs/example.yaml` (`gc.budget_priority`, `max_storage`), README,
+  CHANGELOG (Added), `docs/gc-planning.md` §8 (project budgets).
+
+### Next
+
+- Step 94 (07 §3): retention policies per resource and per project.

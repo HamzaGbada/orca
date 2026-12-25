@@ -14,12 +14,17 @@ import (
 
 // projectsCmd is orca projects (07 §1, step 92): storage and reclaimable
 // space per project, counted as project_accounting says; with a name, one
-// project's storage and resources.
+// project's storage and resources; with --budgets, the projects against
+// their budgets (07 §2, step 93).
 func projectsCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 	order := projectSort.register(fs)
+	budgets := fs.Bool("budgets", false, "compare projects with their budgets (projects.<name>.max_storage), the most over budget first")
 	return func(ctx context.Context, e *env) error {
 		if err := projectSort.check(order); err != nil {
 			return err
+		}
+		if *budgets && len(e.args) == 1 {
+			return usageError{"orca projects: --budgets lists every budget; leave out <project>"}
 		}
 		a, err := e.svc.GC.Analyze(ctx)
 		if err != nil {
@@ -28,7 +33,15 @@ func projectsCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 		inv := a.Inventory()
 		printWarnings(e, inv.Warnings)
 		r := accounting.Account(inv, a.Plan.Candidates, e.svc.Accounting)
+		bs := accounting.Budgets(r, e.svc.Budgets)
 
+		if *budgets {
+			if e.json {
+				return writeJSON(e.stdout, bs)
+			}
+			writeBudgets(e.stdout, bs, r.Mode, e.svc.BudgetPriority)
+			return nil
+		}
 		if len(e.args) == 1 {
 			i := slices.IndexFunc(r.Projects, func(p accounting.Project) bool { return p.Name == e.args[0] && p.Name != accounting.NoProject })
 			if i < 0 {
@@ -37,7 +50,11 @@ func projectsCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 			if e.json {
 				return writeJSON(e.stdout, r.Projects[i])
 			}
-			writeProject(e.stdout, r, r.Projects[i], inv)
+			var b *accounting.Budget
+			if j := slices.IndexFunc(bs, func(b accounting.Budget) bool { return b.Project == e.args[0] }); j >= 0 {
+				b = &bs[j]
+			}
+			writeProject(e.stdout, r, r.Projects[i], b, inv)
 			return nil
 		}
 
@@ -160,7 +177,7 @@ func modeLine(m accounting.Mode) string {
 	}
 }
 
-func writeProject(w io.Writer, r accounting.Report, p accounting.Project, inv inventory.Inventory) {
+func writeProject(w io.Writer, r accounting.Report, p accounting.Project, b *accounting.Budget, inv inventory.Inventory) {
 	title := "Project: " + p.Name
 	if p.Source != "" {
 		title += " (" + string(p.Source) + ")"
@@ -175,6 +192,9 @@ func writeProject(w io.Writer, r accounting.Report, p accounting.Project, inv in
 	row(w, "Reclaimable", "%s SAFE, %s more in REVIEW (at least)", size(p.Reclaimable.Safe), size(p.Reclaimable.Review))
 	if u.Unmeasured > 0 {
 		row(w, "Unknown sizes", "%d, not counted", u.Unmeasured)
+	}
+	if b != nil {
+		row(w, "Budget", "%s, %s used (%s)", size(b.Limit), percentOf(b), budgetStatus(b))
 	}
 	switch r.Mode {
 	case accounting.Logical:
@@ -218,4 +238,43 @@ func writeProject(w io.Writer, r accounting.Report, p accounting.Project, inv in
 	list("Containers", p.Containers, func(id string) string { return ctrNames[id] + "  " + shortID(id) })
 	list("Images", p.Images, func(id string) string { return imgNames[id] + "  " + shortID(id) })
 	list("Volumes", p.Volumes, func(name string) string { return name })
+}
+
+// writeBudgets is orca projects --budgets: each budgeted project's usage
+// against its limit. It changes nothing; whether plans rank over-budget
+// projects first is gc.budget_priority.
+func writeBudgets(w io.Writer, bs []accounting.Budget, mode accounting.Mode, priority bool) {
+	if len(bs) == 0 {
+		fmt.Fprintln(w, "No project budgets (set projects.<name>.max_storage in the configuration).")
+		return
+	}
+	t := newTable(w)
+	fmt.Fprintln(t, "PROJECT\tBUDGET\tUSED\tUSE\tSTATUS\tSAFE\t+REVIEW")
+	unmeasured := 0
+	for i := range bs {
+		b := &bs[i]
+		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", b.Project, size(b.Limit), size(b.Used), percentOf(b), budgetStatus(b),
+			size(b.Reclaimable.Safe), size(b.Reclaimable.Review))
+		unmeasured += b.Unmeasured
+	}
+	t.Flush()
+	fmt.Fprintf(w, "\nUsage as orca projects counts it (project_accounting: %s). SAFE and +REVIEW: what the GC plan could free of the project.\n", mode)
+	if priority {
+		fmt.Fprintln(w, "gc.budget_priority is on: orca plan, orca gc and orca daemon take the candidates of over-budget projects first,")
+		fmt.Fprintln(w, "the most over budget first, within SAFE and within REVIEW; no class changes.")
+	} else {
+		fmt.Fprintln(w, "gc.budget_priority is off: budgets change no plan (with it on, the candidates of over-budget projects are taken first).")
+	}
+	if unmeasured > 0 {
+		fmt.Fprintf(w, "%d sizes unknown: usage is a lower bound, so a project may be over budget without showing it.\n", unmeasured)
+	}
+}
+
+func percentOf(b *accounting.Budget) string { return fmt.Sprintf("%.0f%%", b.Ratio*100) }
+
+func budgetStatus(b *accounting.Budget) string {
+	if b.Over() {
+		return "over budget"
+	}
+	return "within budget"
 }

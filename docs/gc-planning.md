@@ -260,6 +260,20 @@ skip it. Protected, kept and external resources never are.
 eligible candidates in plan order (SAFE before REVIEW, then by score) and
 stop as soon as the goal is met.
 
+**Project budgets** (`gc.budget_priority`, off by default). With budgets
+set (`projects.<name>.max_storage`) and the switch on, plan order inside a
+class puts first the candidates an over-budget project holds alone (as
+`orca projects` attributes them), the most over budget (usage / budget)
+first, then everything else by score. A smaller candidate of an
+over-budget project is therefore selected before a larger one of a project
+within budget. It never changes a class: REVIEW candidates stay after
+every SAFE one, PROTECTED and EXTERNAL resources are never candidates, and
+a candidate several projects hold (a shared image or volume) is never
+moved up. Usage is counted as `project_accounting` says, and is a lower
+bound without root. `orca projects --budgets` reports the budgets either
+way; `orca explain` shows `Ranked before other SAFE candidates: …` for a
+candidate moved up.
+
 - **Dependencies.** A candidate is taken together with everything that must
   be removed before it (`remove_first`, transitively), and those come first
   in the set. If one of them is not eligible (for example a stopped

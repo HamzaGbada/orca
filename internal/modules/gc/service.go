@@ -10,6 +10,9 @@ import (
 type Service struct {
 	collector *inventory.Collector
 	policy    Policy
+	// Pressure, when set, gives candidates their budget pressure after
+	// each analysis (gc.budget_priority; see Analysis.Prioritize).
+	Pressure func(inventory.Inventory, []Candidate) map[string]BudgetPressure
 }
 
 func NewService(c *inventory.Collector, p Policy) *Service {
@@ -22,5 +25,9 @@ func (s *Service) Analyze(ctx context.Context) (*Analysis, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Analyze(inv, s.policy)
+	a, err := Analyze(inv, s.policy)
+	if err == nil && s.Pressure != nil {
+		a.Prioritize(s.Pressure(inv, a.Plan.Candidates))
+	}
+	return a, err
 }

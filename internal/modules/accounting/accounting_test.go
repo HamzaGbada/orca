@@ -2,6 +2,7 @@ package accounting
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -251,5 +252,44 @@ func TestUniqueSizeWithoutLayerSizes(t *testing.T) {
 	}
 	if r.Shared != (Usage{Unmeasured: 1}) || r.UnattributedImages != 250 {
 		t.Errorf("shared %+v, unattributed %d: want the shared layer unmeasured, its 250 bytes unattributed", r.Shared, r.UnattributedImages)
+	}
+}
+
+// A budget compares a project's usage with its limit; only the candidates
+// a project holds alone are its own, and only an over-budget project's
+// own candidates get pressure: never one it shares, never another's.
+func TestBudgetsAndPressure(t *testing.T) {
+	cands := []gc.Candidate{
+		{ID: "container:ca1", Type: gc.Container, ResourceID: "ca1", Class: gc.Safe, ReclaimableSize: 10},
+		{ID: "image:pg", Type: gc.Image, ResourceID: "pg", Class: gc.Safe, ReclaimableSize: 501}, // A and B
+		{ID: "image:imgB", Type: gc.Image, ResourceID: "imgB", Class: gc.Review, ReclaimableSize: 200},
+		{ID: "volume:vA", Type: gc.Volume, ResourceID: "vA", Class: gc.Protected},
+		{ID: "cache:c1", Type: gc.BuildCache, ResourceID: "c1", Class: gc.Safe, ReclaimableSize: 30},
+	}
+	r := Account(host(), cands, SharedPool)
+	a, b := r.Projects[0], r.Projects[1]
+	if a.Name != "A" || !slices.Equal(a.Candidates, []string{"container:ca1"}) || !slices.Equal(b.Candidates, []string{"image:imgB"}) {
+		t.Fatalf("A %+v, B %+v: want each project's own SAFE and REVIEW candidates", a, b)
+	}
+	limits := map[string]int64{"A": a.Usage.Total() / 2, "B": b.Usage.Total(), "gone": 100}
+	bs := Budgets(r, limits)
+	if len(bs) != 3 || bs[0].Project != "A" || bs[1].Project != "B" || bs[2].Project != "gone" {
+		t.Fatalf("budgets %+v, want the most over budget first", bs)
+	}
+	if !bs[0].Over() || bs[0].Ratio != float64(a.Usage.Total())/float64(limits["A"]) || bs[0].Reclaimable != (Reclaimable{Safe: 10}) || bs[0].Used != a.Usage.Total() {
+		t.Errorf("A: %+v", bs[0])
+	}
+	if bs[1].Over() || bs[1].Ratio != 1 || bs[1].Unmeasured != b.Usage.Unmeasured || bs[1].Unmeasured == 0 {
+		t.Errorf("B, exactly at its limit: %+v, want within budget", bs[1])
+	}
+	if bs[2].Over() || bs[2].Used != 0 || bs[2].Ratio != 0 {
+		t.Errorf("a budget for a project Docker holds nothing of: %+v", bs[2])
+	}
+	if p := Pressure(r, limits); len(p) != 1 || p["container:ca1"] != (gc.BudgetPressure{Project: "A", Ratio: bs[0].Ratio}) {
+		t.Errorf("pressure %+v, want only A's own candidate", p)
+	}
+	limits["B"] = 1
+	if p := Pressure(r, limits); len(p) != 2 || p["image:imgB"].Project != "B" || p["image:pg"] != (gc.BudgetPressure{}) {
+		t.Errorf("pressure %+v, want A's and B's own candidates, not the image they share", p)
 	}
 }

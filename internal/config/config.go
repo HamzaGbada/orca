@@ -61,6 +61,11 @@ type Config struct {
 	// ProjectAccounting is how storage several projects hold is counted
 	// in project reports.
 	ProjectAccounting accounting.Mode
+	// Budgets are the projects' storage limits (projects.<name>.max_storage).
+	Budgets map[string]int64
+	// BudgetPriority ranks the candidates of over-budget projects first
+	// (gc.budget_priority).
+	BudgetPriority bool
 }
 
 // Host is a named Docker daemon.
@@ -128,6 +133,9 @@ type file struct {
 			Attempts *int `yaml:"attempts"`
 			Backoff  *dur `yaml:"backoff"`
 		} `yaml:"retry"`
+
+		BudgetPriority *bool `yaml:"budget_priority"`
+
 		Images *struct {
 			typeRule  `yaml:",inline"`
 			Retention *dur `yaml:"retention"`
@@ -143,6 +151,7 @@ type file struct {
 		Images     *typeRule `yaml:"images"`
 		Containers *typeRule `yaml:"containers"`
 		Volumes    *typeRule `yaml:"volumes"`
+		MaxStorage *size     `yaml:"max_storage"`
 	} `yaml:"projects"`
 	History *struct {
 		Dir *string `yaml:"dir"`
@@ -384,6 +393,7 @@ func Parse(data []byte) (Config, error) {
 			cfg.GC.MinScore = g.MinScore
 		}
 		setIf(&cfg.GC.MaxDeletion, (*int64)(g.MaxDeletion))
+		setIf(&cfg.BudgetPriority, g.BudgetPriority)
 		if g.OnError != nil {
 			switch p := executor.ErrorPolicy(*g.OnError); p {
 			case executor.Continue, executor.Abort:
@@ -422,6 +432,15 @@ func Parse(data []byte) (Config, error) {
 					pp.Protection = *p.Protection
 				}
 				setIf(&pp.Retention, (*time.Duration)(p.Retention))
+				if p.MaxStorage != nil {
+					if *p.MaxStorage <= 0 {
+						return Config{}, fmt.Errorf("projects.%s.max_storage must be positive", name)
+					}
+					if cfg.Budgets == nil {
+						cfg.Budgets = map[string]int64{}
+					}
+					cfg.Budgets[name] = int64(*p.MaxStorage)
+				}
 				for t, r := range map[gc.Type]*typeRule{gc.Image: p.Images, gc.Container: p.Containers, gc.Volume: p.Volumes} {
 					if r == nil {
 						continue

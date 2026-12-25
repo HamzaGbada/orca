@@ -509,6 +509,10 @@ func writeExplanation(w io.Writer, x gc.Explanation, whyNot bool) {
 		fmt.Fprintf(w, "  reclaim: size %.3f, age %.3f\n", b.Reclaim, b.Age)
 		fmt.Fprintf(w, "  safety:  risk %d, project activity %.3f, ambiguity %.0f\n", c.Risk, b.Activity, b.Ambiguity)
 	}
+	if c != nil && c.Budget != nil {
+		fmt.Fprintf(w, "Ranked before other %s candidates: it belongs to project %s alone, which uses %.0f%% of its budget (gc.budget_priority).\n",
+			c.Class, c.Budget.Project, c.Budget.Ratio*100)
+	}
 	if c != nil && len(c.RemoveFirst) > 0 {
 		fmt.Fprintf(w, "Must be removed after: %s\n", strings.Join(c.RemoveFirst, ", "))
 	}

@@ -456,17 +456,7 @@ func (a *Analysis) assemble(inv inventory.Inventory) Plan {
 	for _, id := range a.sortedCandidateIDs() {
 		p.Candidates = append(p.Candidates, *a.cands[id])
 	}
-	classRank := map[Class]int{Safe: 0, Review: 1, Protected: 2, External: 3}
-	sort.SliceStable(p.Candidates, func(i, j int) bool {
-		ci, cj := p.Candidates[i], p.Candidates[j]
-		if ci.Class != cj.Class {
-			return classRank[ci.Class] < classRank[cj.Class]
-		}
-		if ci.Score != cj.Score {
-			return ci.Score > cj.Score
-		}
-		return ci.ID < cj.ID
-	})
+	sortCandidates(p.Candidates)
 
 	// Kept: reachable, not protected, not candidates.
 	kept := map[Type]int{}
@@ -485,6 +475,49 @@ func (a *Analysis) assemble(inv inventory.Inventory) Plan {
 	p.Totals = a.totals()
 	a.checkTotals(&p)
 	return p
+}
+
+// sortCandidates puts candidates in plan order: by class (SAFE, REVIEW,
+// PROTECTED, EXTERNAL), then by budget pressure, then by score.
+func sortCandidates(cs []Candidate) {
+	classRank := map[Class]int{Safe: 0, Review: 1, Protected: 2, External: 3}
+	sort.SliceStable(cs, func(i, j int) bool {
+		ci, cj := cs[i], cs[j]
+		if ci.Class != cj.Class {
+			return classRank[ci.Class] < classRank[cj.Class]
+		}
+		if pi, pj := ci.Budget.ratio(), cj.Budget.ratio(); pi != pj {
+			return pi > pj
+		}
+		if ci.Score != cj.Score {
+			return ci.Score > cj.Score
+		}
+		return ci.ID < cj.ID
+	})
+}
+
+// Prioritize ranks the candidates of over-budget projects first within
+// their class, the most over budget first (gc.budget_priority, 07 §2.1).
+// pressure maps candidate IDs to their project and its usage / budget;
+// ratios of 1 or less change nothing. A class, and so what may be deleted,
+// never changes: only the order in which the deletion set is chosen.
+func (a *Analysis) Prioritize(pressure map[string]BudgetPressure) {
+	for i := range a.Plan.Candidates {
+		c := &a.Plan.Candidates[i]
+		if p, ok := pressure[c.ID]; ok && p.Ratio > 1 {
+			c.Budget = &p
+			a.cands[c.ID].Budget = &p
+		}
+	}
+	sortCandidates(a.Plan.Candidates)
+}
+
+// ratio is the budget pressure of a candidate, 0 for none.
+func (p *BudgetPressure) ratio() float64 {
+	if p == nil {
+		return 0
+	}
+	return p.Ratio
 }
 
 func (a *Analysis) totals() Totals {

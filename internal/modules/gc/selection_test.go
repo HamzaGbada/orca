@@ -195,3 +195,36 @@ func TestSelectNeverPicksProtectedOrSkipped(t *testing.T) {
 		t.Errorf("selected %v: protected, below the minimum score, or of a disabled type", s.Candidates)
 	}
 }
+
+// Budget pressure (gc.budget_priority) orders candidates within a class
+// only: an over-budget project's small image is selected before larger
+// ones, the most over budget first, but a REVIEW candidate stays after
+// every SAFE one however far over budget, and a ratio of 1 changes nothing.
+func TestPrioritize(t *testing.T) {
+	p := noReview()
+	p.ReviewLarge = 1000 // a (1000 bytes) is REVIEW
+	f := threeImages().image("sha256:d", []string{"d"}, tags("d:1"), digest("d@sha256:1"), sizes(300, 0))
+	a := analyze(t, f.build(), p)
+	a.Prioritize(map[string]BudgetPressure{
+		"image:sha256:a": {"huge", 9},
+		"image:sha256:c": {"small", 1.5},
+		"image:sha256:b": {"mid", 1.2},
+		"image:sha256:d": {"full", 1}, // at its limit, not over
+	})
+	var order []string
+	for _, c := range a.Plan.Candidates {
+		order = append(order, c.ID)
+	}
+	if want := []string{"image:sha256:c", "image:sha256:b", "image:sha256:d", "image:sha256:a"}; !slices.Equal(order, want) {
+		t.Errorf("order %v, want %v", order, want)
+	}
+	if c := a.Plan.Candidates[0]; c.Class != Safe || c.Budget == nil || *c.Budget != (BudgetPressure{"small", 1.5}) {
+		t.Errorf("first: %+v", c)
+	}
+	if a.cands["image:sha256:d"].Budget != nil || a.cands["image:sha256:a"].Class != Review || a.cands["image:sha256:c"].Budget == nil {
+		t.Errorf("candidates: d %+v, a %+v, c %+v", a.cands["image:sha256:d"].Budget, a.cands["image:sha256:a"], a.cands["image:sha256:c"].Budget)
+	}
+	if s := a.Select(Goal{Free: 100}); !slices.Equal(s.Candidates, []string{"image:sha256:c"}) {
+		t.Errorf("selection %v, want the over-budget image first, though the smallest", s.Candidates)
+	}
+}

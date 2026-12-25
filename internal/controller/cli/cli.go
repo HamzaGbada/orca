@@ -69,6 +69,11 @@ type Services struct {
 	// Accounting is how orca projects counts storage several projects
 	// hold (project_accounting).
 	Accounting accounting.Mode
+	// Budgets are the projects' storage limits; BudgetPriority, whether
+	// GC ranks the candidates of over-budget projects first (orca
+	// projects --budgets).
+	Budgets        map[string]int64
+	BudgetPriority bool
 	// ConfigSource is the configuration file in use, "" for defaults.
 	ConfigSource string
 	Close        func() error

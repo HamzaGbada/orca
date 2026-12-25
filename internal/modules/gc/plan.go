@@ -146,6 +146,10 @@ type Candidate struct {
 	// ReclaimableSize / Risk, to order work.
 	Risk       int     `json:"risk,omitempty"`
 	Efficiency float64 `json:"efficiency,omitempty"`
+	// Budget is set when the candidate belongs to an over-budget project
+	// alone and gc.budget_priority ranks it first. It orders candidates
+	// within a class, never changes one.
+	Budget *BudgetPressure `json:"budget,omitempty"`
 	// RemoveFirst lists candidates that depend on this one and must be
 	// removed before it (e.g. the stopped container using an image).
 	RemoveFirst []string `json:"remove_first,omitempty"`
@@ -154,6 +158,13 @@ type Candidate struct {
 	Project  string     `json:"project,omitempty"`
 	Created  *time.Time `json:"created,omitempty"`
 	LastUsed *time.Time `json:"last_used,omitempty"`
+}
+
+// BudgetPressure is the over-budget project a candidate belongs to alone,
+// and the project's usage / budget (above 1).
+type BudgetPressure struct {
+	Project string  `json:"project"`
+	Ratio   float64 `json:"ratio"`
 }
 
 // ScoreBreakdown shows each term of the score.
