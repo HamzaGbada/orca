@@ -33,7 +33,9 @@ type Layer struct {
 type Rehydration struct {
 	// Repository is where an image holding the layer was pulled from
 	// (its repository digest, without the digest), sorted first; empty
-	// when every image holding it was built or loaded locally.
+	// when every image holding it was built or loaded locally, and with
+	// the containerd image store, where a digest doesn't show an image
+	// was pulled.
 	Repository string `json:"repository,omitempty"`
 	// RegistryAvailable is whether that registry still serves the layer;
 	// nil until checked, and Orca makes no network calls yet.
@@ -93,10 +95,15 @@ func BuildIndex(sets []engine.ImageLayers) Index {
 
 // NoteRehydration fills each layer's Rehydration from the images holding
 // it: a layer of an image pulled from a registry (one with a repository
-// digest) could be pulled again.
-func (idx Index) NoteRehydration(images []engine.Image) {
+// digest) could be pulled again. Not on the containerd image store
+// (containerdStore), which gives local builds a repository digest too:
+// there nothing is known.
+func (idx Index) NoteRehydration(images []engine.Image, containerdStore bool) {
 	repos := make(map[string][]string, len(images))
 	for _, img := range images {
+		if containerdStore {
+			break
+		}
 		for _, d := range img.RepoDigests {
 			if repo, _, ok := strings.Cut(d, "@"); ok {
 				repos[img.ID] = append(repos[img.ID], repo)

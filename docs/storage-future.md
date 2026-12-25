@@ -47,6 +47,10 @@ carries a `Rehydration` block:
 | `registry_available` | whether that registry still serves the layer: always `null` for now, since Orca makes no network calls |
 | `possible` | a registry is known to have held the layer |
 
+With the containerd image store all three say nothing is known: that
+store gives local builds a repository digest too ([storage-model.md
+§1](storage-model.md#1-which-image-store-is-in-use)).
+
 The layer's identity is its ChainID and DiffID (already in the index).
 What is **not** known locally, and would be needed to fetch a layer back:
 

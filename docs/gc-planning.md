@@ -95,6 +95,7 @@ REVIEW heuristics:
 | created or used recently | all | `gc.review.recent` (24h) |
 | large | all | `gc.review.large` (10GB) |
 | built locally, never pushed (tagged, no registry digest): can only be rebuilt | images | – |
+| origin unknown: any tagged image on the containerd image store, which gives local builds a registry digest too | images | – |
 | named or Compose volume: may hold persistent data | volumes | – |
 | size unknown | all | – |
 | ambiguous project ownership (`com.orca.project` ≠ Compose project) | all | – |

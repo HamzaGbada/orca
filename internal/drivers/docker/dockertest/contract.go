@@ -127,12 +127,24 @@ func Contract(t *testing.T, e engine.Engine, r remover.Remover, f Fixture, prefi
 		t.Error("a removal took the running container or its image")
 	}
 
-	// An image another is built on, then the two, top first: Docker lists
-	// the layers it deletes with the image, and they are no other image.
+	// An image another is built on, and the child. The classic store
+	// refuses the parent while the child exists, so the two go top first:
+	// Docker lists the layers it deletes with the image, and they are no
+	// other image. The containerd image store keeps no parent records: the
+	// parent goes first, and the child still holds the layers they share.
 	parent := f.Image(t, prefix+"-p:1")
 	child := f.Child(t, parent, prefix+"-l:1")
-	refused("an image another is built on", r.RemoveImage(ctx, parent))
-	for _, id := range []string{child, parent} {
+	info, err := e.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := []string{child, parent}
+	if info.ContainerdImageStore() {
+		order = []string{parent, child}
+	} else {
+		refused("an image another is built on", r.RemoveImage(ctx, parent))
+	}
+	for _, id := range order {
 		if err := r.RemoveImage(ctx, id); err != nil {
 			t.Fatalf("remove image %s: %v", id, err)
 		}

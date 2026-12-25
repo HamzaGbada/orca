@@ -2136,3 +2136,56 @@ other tool. Ordinary GC never touches `overlay2`.
   installed); CI runs both, and `install.sh`, `.goreleaser.yaml`, the
   workflows, `go.mod` and `go.sum` are unchanged since v0.4.0.
 - Tagging, committing and pushing are left to the maintainer.
+
+## Fix before v0.5.0: the containerd image store (2026-12-25)
+
+CI failed in the integration tests: GitHub's runners use Docker's
+containerd image store (Orca logged "layer sizes: unavailable", which it
+prints only for that store); the reference host uses the classic one.
+
+### Found (reproduced on Docker 29.10.2 in Docker-in-Docker, with the user's approval)
+
+- **A safety bug**: the containerd store gives a locally built image a
+  repository digest (`orca-it-probe@sha256:<image ID>`), the same shape a
+  pulled image has, and Docker's API says nothing about where an image came
+  from. Orca took the digest for "can be pulled again", so a tagged local
+  build was SAFE, and `orca daemon` at level 1 would delete it
+  (`TestDaemonLevelsOnRealDocker`: "image ... (SAFE) not selected" as
+  REVIEW). Present in 0.4.0. Rehydration (step 87) also said `possible`.
+- **A classic-store assumption in the contract**: the containerd store
+  removes an image another is built on (no parent records); the classic
+  store refuses (`TestDockerContractOnRealDocker`). Orca doesn't rely on
+  the refusal: children always go first.
+
+### Decisions (made with the user)
+
+- On the containerd store, every tagged image is REVIEW, "origin unknown
+  (containerd image store)"; rehydration says nothing is known. Classic
+  store unchanged.
+- Verify on Docker-in-Docker before tagging.
+
+### Implemented
+
+- `gc/analyze.go` `describeImage`: the containerd case before the digest
+  one. `TestImageOriginByStore`; `TestOrphanedSubtreeCountedOnce` checks
+  the containerd lower bound on SAFE+REVIEW (its images are REVIEW there).
+- `layers.Index.NoteRehydration(images, containerdStore)`; the layers
+  service now reads `Info` for it, the collector passes it.
+  `TestNoteRehydration` covers the containerd case.
+- `dockertest.Contract`: on the containerd store the parent goes first and
+  the child still exists; on the classic store the refusal is checked as
+  before.
+
+### Tests
+
+- Docker-in-Docker (containerd store, over TCP): the contract, the
+  daemon cycle and levels, recover, the SAFE check pass. The two tests
+  that check measured freed space fail over TCP (a remote daemon is not
+  measured), and `TestExecutorEndToEndOnRealDocker` panics on the missing
+  measurement, which stops the tests after it; they were run separately.
+  The container, its volume and the `docker:dind` image were removed.
+- Mutations: trusting the digest on the containerd store, and in
+  rehydration: both caught.
+- Local (classic store): gofmt, vet (also `-tags integration`),
+  `go test -race ./...`, the integration suite (163.7 s); no `orca-it-*`
+  left.

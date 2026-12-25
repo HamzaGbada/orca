@@ -136,10 +136,11 @@ func TestOrphanedSubtreeCountedOnce(t *testing.T) {
 	}
 
 	// With the containerd image store, image totals don't pin layer sizes:
-	// the shared base is unknown and the total becomes a lower bound.
+	// the shared base is unknown and the total becomes a lower bound. (Its
+	// tagged images need review there: origin unknown.)
 	f.containerd = true
 	a = analyze(t, f.build(), noReview())
-	if tot := a.Plan.Totals; tot.Safe != 30 || tot.SafeExact {
+	if tot := a.Plan.Totals; tot.SafeAndReview != 30 || tot.SafeAndReviewExact {
 		t.Errorf("containerd totals = %+v, want lower bound 30, not exact", tot)
 	}
 }

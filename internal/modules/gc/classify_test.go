@@ -226,3 +226,28 @@ func TestEveryCandidateIsExplained(t *testing.T) {
 		}
 	}
 }
+
+// TestImageOriginByStore: a repository digest shows an image was pulled on
+// the classic store only; the containerd image store gives local builds one
+// too, so there a tagged image's origin is unknown: REVIEW.
+func TestImageOriginByStore(t *testing.T) {
+	f := newFixture().
+		image("sha256:pulled", []string{"p"}, tags("pulled:1"), digest("docker.io/library/pulled@sha256:1")).
+		image("sha256:dangling", []string{"d"})
+	a := analyze(t, f.build(), DefaultPolicy())
+	if c := a.cand("image:sha256:pulled"); c.Class != Safe || !containsText(c.Reasons, "can be pulled again from its registry") {
+		t.Errorf("classic store: %+v, want SAFE, can be pulled again", c)
+	}
+
+	f.containerd = true
+	a = analyze(t, f.build(), DefaultPolicy())
+	c := a.cand("image:sha256:pulled")
+	if c.Class != Review || c.Summary != "origin unknown (containerd image store)" ||
+		!containsText(c.Reasons, "needs review: origin unknown: the containerd image store gives local builds a repository digest too") ||
+		containsText(c.Reasons, "can be pulled again") {
+		t.Errorf("containerd store: %+v, want REVIEW, origin unknown", c)
+	}
+	if got := class(a, "image:sha256:dangling"); got != Safe {
+		t.Errorf("containerd store, dangling image: %s, want SAFE (no tag to lose)", got)
+	}
+}

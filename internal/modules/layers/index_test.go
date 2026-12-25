@@ -111,7 +111,7 @@ func TestNoteRehydration(t *testing.T) {
 	idx.NoteRehydration([]engine.Image{
 		{ID: "pulled", RepoDigests: []string{"registry.example.com/project/image@sha256:aaa", "docker.io/library/image@sha256:bbb"}},
 		{ID: "built", RepoTags: []string{"mine:1"}},
-	})
+	}, false)
 	chain := idx.ImageLayers["built"]
 	base, mine := idx.Layers[chain[0]], idx.Layers[chain[1]]
 	top := idx.Layers[idx.ImageLayers["pulled"][1]]
@@ -124,5 +124,17 @@ func TestNoteRehydration(t *testing.T) {
 	}
 	if base.Rehydration.RegistryAvailable != nil {
 		t.Error("registry availability is never checked")
+	}
+
+	// The containerd image store gives local builds a repository digest
+	// too: nothing is known.
+	idx.NoteRehydration([]engine.Image{
+		{ID: "pulled", RepoDigests: []string{"docker.io/library/image@sha256:bbb"}},
+		{ID: "built", RepoTags: []string{"mine:1"}, RepoDigests: []string{"mine@sha256:ccc"}},
+	}, true)
+	for _, l := range []*Layer{base, top, mine} {
+		if l.Rehydration != (Rehydration{}) {
+			t.Errorf("containerd store, layer %s: %+v, want nothing known", l.ChainID, l.Rehydration)
+		}
 	}
 }

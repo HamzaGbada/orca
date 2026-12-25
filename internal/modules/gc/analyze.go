@@ -173,9 +173,15 @@ func (a *Analysis) describeImage(r *resource, c *Candidate) []reviewItem {
 		c.Reasons = append(c.Reasons, "untagged build step of another image (intermediate)")
 	default:
 		c.Reasons = append(c.Reasons, "tag "+strings.Join(img.RepoTags, ", ")+" matches no protected tag pattern")
-		if len(img.RepoDigests) > 0 {
+		switch {
+		case a.ix.inv.Host.ContainerdStore:
+			// This store gives every image a repository digest, a local
+			// build too: a digest doesn't show it was pulled.
+			review = append(review, reviewItem{"origin unknown (containerd image store)",
+				"origin unknown: the containerd image store gives local builds a repository digest too, so it may only be rebuildable"})
+		case len(img.RepoDigests) > 0:
 			c.Reasons = append(c.Reasons, "can be pulled again from its registry ("+img.RepoDigests[0]+")")
-		} else {
+		default:
 			review = append(review, reviewItem{"built locally, can only be rebuilt", "built locally and never pushed: it can only be rebuilt"})
 		}
 	}

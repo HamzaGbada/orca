@@ -13,7 +13,9 @@ Execution you can trust and run unattended (the rest of Sprint 3): the SAFE
 check right before every removal, retries, an error policy, crash recovery
 (`orca recover`), scheduled GC (`orca daemon`, off until enabled), a GC
 report, and `orca metrics`, with no server or other tool to install. Also
-fixes 0.4.0 reporting pulled images as FAILED although they were removed.
+fixes 0.4.0 reporting pulled images as FAILED although they were removed,
+and treating local builds as re-pullable (SAFE) on the containerd image
+store.
 Upgrading: `orca gc --execute/--interactive --json` has a new shape, plan
 files are YAML (JSON ones still work), and a crashed 0.4.0 run needs
 `orca recover` once (see Changed).
@@ -138,6 +140,13 @@ files are YAML (JSON ones still work), and a crashed 0.4.0 run needs
   with the image, and orca took them for other images. They are now
   recognized by their layer store ID; Docker reporting any other image
   deleted is still an error. Present in 0.4.0.
+- With Docker's containerd image store, a tagged image built locally was
+  SAFE ("can be pulled again from its registry"): that store gives local
+  builds a repository digest too, so `orca daemon` at level 1 could delete
+  an image that can only be rebuilt. On that store a tagged image is now
+  REVIEW, "origin unknown (containerd image store)", and layer
+  rehydration says nothing is known. The classic store is unchanged.
+  Present in 0.4.0.
 
 ## [0.4.0] - 2026-12-23
 

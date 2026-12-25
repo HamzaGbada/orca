@@ -31,9 +31,14 @@ the daemon uses:
 | Layers on disk | `<data-root>/overlay2/<cache-id>` | containerd snapshotter (`/var/lib/containerd/…`) |
 | Layer metadata | `<data-root>/image/overlay2/layerdb` | containerd metadata (bbolt) |
 | Untagged images | real parent/child records | renamed to `moby-dangling@<digest>` |
+| Repository digests | only for images pulled or pushed | for local builds too (`<name>@<image ID>`) |
+| Removing an image another is built on | refused (dependent child images) | allowed: no parent records |
 
 `orca storage` detects which one is active. **Observed:** the reference host
-uses the classic store. Everything below describes the classic store unless
+uses the classic store; the last two rows of the containerd column were
+observed on Docker 29.10.2 (Docker-in-Docker) and on GitHub's CI runners,
+which use the containerd store. Because of the digests, Orca can't tell a
+pulled image from a local build there: tagged images need review. Everything below describes the classic store unless
 stated otherwise.
 
 ## 2. Content-addressed identifiers

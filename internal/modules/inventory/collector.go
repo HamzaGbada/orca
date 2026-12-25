@@ -126,7 +126,7 @@ func (c *Collector) collectOnce(ctx context.Context) (Inventory, error) {
 		return inv, err
 	}
 	var sets []engine.ImageLayers
-	if inv.Images, inv.Layers, sets, err = c.images(ctx, rawImages, rawContainers); err != nil {
+	if inv.Images, inv.Layers, sets, err = c.images(ctx, rawImages, rawContainers, info.ContainerdImageStore()); err != nil {
 		return inv, err
 	}
 	if inv.LayerSizes, err = c.layerSizes(ctx, info, rawImages, sets, inv.Layers, w); err != nil {
@@ -219,7 +219,7 @@ func (c *Collector) measureLog(ctx context.Context, l *Log, local bool, w *warni
 
 // images classifies images and indexes their layers. The returned layer
 // sets are in the same order as raw.
-func (c *Collector) images(ctx context.Context, raw []engine.Image, containers []engine.Container) ([]Image, []*layers.Layer, []engine.ImageLayers, error) {
+func (c *Collector) images(ctx context.Context, raw []engine.Image, containers []engine.Container, containerdStore bool) ([]Image, []*layers.Layer, []engine.ImageLayers, error) {
 	sets := make([]engine.ImageLayers, 0, len(raw))
 	for _, img := range raw {
 		set, err := c.engine.ImageLayers(ctx, img.ID)
@@ -229,7 +229,7 @@ func (c *Collector) images(ctx context.Context, raw []engine.Image, containers [
 		sets = append(sets, set)
 	}
 	idx := layers.BuildIndex(sets)
-	idx.NoteRehydration(raw)
+	idx.NoteRehydration(raw, containerdStore)
 
 	out := make([]Image, 0, len(raw))
 	for _, img := range discovery.ClassifyImages(raw, containers) {

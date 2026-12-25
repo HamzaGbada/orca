@@ -90,8 +90,12 @@ Architecture tests keep the boundaries: `TestOnlyExecutorUsesRemover`,
 
 ## Known gaps
 
-- The containerd image store is not exercised: the reference host uses the
-  classic store.
+- The reference host uses the classic image store. The containerd store is
+  exercised by CI (GitHub's runners use it) and was checked on Docker
+  29.10.2 in Docker-in-Docker: it found that local builds get a repository
+  digest there (fixed in v0.5.0: tagged images are REVIEW on that store).
+  The integration tests assume a local daemon: over TCP the two that check
+  measured freed space fail, and one panics on the missing measurement.
 - In `TestEndToEndCycleOnRealDocker` the build cache records of the test's
   own build were not in the deletion set (retention is set to 0 there), so
   the real E2E deleted an image, a container and a volume, but no build
