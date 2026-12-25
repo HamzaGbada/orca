@@ -148,6 +148,7 @@ gc:                                      # the planner; every key in configs/exa
   volumes: { enabled: false }            # deletion policy: volumes need an explicit opt-in
 projects:                                # optional per-project rules
   medical-rag: { protection: strict }
+  ci: { containers: { retention: 1d }, max_storage: 20GB }   # own retention (within gc.retention_bounds), budget
 hosts:                                   # optional: --host <name>, see docs/remote.md
   prod: { url: ssh://admin@prod.example.com }
 project_accounting: shared-pool          # how project reports count storage several projects share (physical, logical)

@@ -5,6 +5,8 @@ import (
 	"math/rand"
 	"testing"
 	"time"
+
+	"github.com/HamzaGbada/orca/internal/shared/duration"
 )
 
 func class(a *Analysis, id string) Class {
@@ -249,5 +251,60 @@ func TestImageOriginByStore(t *testing.T) {
 	}
 	if got := class(a, "image:sha256:dangling"); got != Safe {
 		t.Errorf("containerd store, dangling image: %s, want SAFE (no tag to lose)", got)
+	}
+}
+
+// A project's per-type retention replaces the global one for the
+// project's own resources only, shorter or longer; volume retention keeps
+// recent volumes; a com.orca.retention label longer than
+// gc.retention_bounds.max is capped at it.
+func TestRetentionOverrides(t *testing.T) {
+	f := newFixture().
+		image("sha256:base", []string{"base"}, tags("base:1"), digest("base@sha256:1"), sizes(10, 0)).
+		container("ci-old", "ci-old", "sha256:base", "exited", daysAgo(3)).labelContainer("ci-old", "com.docker.compose.project", "ci").
+		container("free", "free", "sha256:base", "exited", daysAgo(3)).
+		container("web-old", "web-old", "sha256:base", "exited", daysAgo(8)).labelContainer("web-old", "com.orca.project", "web").
+		image("sha256:ci", []string{"ci"}, tags("ci:1"), digest("ci@sha256:1"), imgLabels("com.docker.compose.project", "ci"), created(daysAgo(5)), sizes(10, 0)).
+		image("sha256:other", []string{"ot"}, tags("other:1"), digest("ot@sha256:1"), sizes(10, 0)).
+		volume("vold").
+		volume("vci", "com.docker.compose.project", "ci").
+		image("sha256:long", []string{"lo"}, tags("long:1"), digest("lo@sha256:1"), imgLabels("com.orca.project", "long", "com.orca.retention", "365d"), sizes(10, 0)).
+		container("long-c", "long-c", "sha256:long", "exited", daysAgo(20)).labelContainer("long-c", "com.orca.project", "long").
+		image("sha256:fresh", []string{"fr"}, tags("fresh:1"), digest("fr@sha256:1"), imgLabels("com.orca.project", "fresh", "com.orca.retention", "365d"), sizes(10, 0)).
+		container("fresh-c", "fresh-c", "sha256:fresh", "exited", daysAgo(5)).labelContainer("fresh-c", "com.orca.project", "fresh")
+
+	p := noReview()
+	p.VolumeRetention = 60 * duration.Day
+	p.RetentionMax = 10 * duration.Day
+	p.Projects = map[string]ProjectPolicy{
+		"ci":  {Retentions: map[Type]time.Duration{Container: duration.Day, Image: 9 * duration.Day, Volume: 7 * duration.Day}},
+		"web": {Retentions: map[Type]time.Duration{Container: 10 * duration.Day}},
+	}
+	a := analyze(t, f.build(), p)
+	for _, tt := range []struct {
+		id, reason string // reason "": not kept by a retention
+	}{
+		{"container:ci-old", ""}, // 3 days > ci's 1d
+		{"container:free", "last used 3 days ago, within the 7d retention for stopped containers"},
+		{"container:web-old", "last used 8 days ago, within the 10d retention for stopped containers of project web (projects.web.containers.retention)"},
+		{"image:sha256:ci", "created 5 days ago, within the 9d image retention of project ci (projects.ci.images.retention)"},
+		{"image:sha256:other", ""}, // gc.images.retention is 0
+		{"volume:vold", "created 30 days ago, within the 60d volume retention"},
+		{"volume:vci", ""},        // 30 days > ci's 7d
+		{"image:sha256:long", ""}, // 365d label capped at 10d; last activity 20 days ago
+		{"image:sha256:fresh", "project fresh has com.orca.retention=365d, capped at gc.retention_bounds.max: 10d, last activity 5 days ago"},
+	} {
+		c := a.cand(tt.id)
+		switch {
+		case c == nil:
+			t.Errorf("%s: not a candidate", tt.id)
+		case tt.reason == "" && c.Class == Protected:
+			t.Errorf("%s: protected (%v), want no retention to keep it", tt.id, c.Reasons)
+		case tt.reason != "" && (c.Class != Protected || !containsText(c.Reasons, tt.reason)):
+			t.Errorf("%s: %s %v, want protected: %q", tt.id, c.Class, c.Reasons, tt.reason)
+		}
+	}
+	if got := a.Plan.Policy.Projects["ci"].Retentions; got[Container] != "1d" || got[Volume] != "7d" || a.Plan.Policy.RetentionMax != "10d" || a.Plan.Policy.VolumeRetention != "60d" {
+		t.Errorf("plan policy: %+v, ci %+v", a.Plan.Policy, got)
 	}
 }

@@ -232,3 +232,75 @@ committed by the user as "sprint 4").
 ### Next
 
 - Step 94 (07 §3): retention policies per resource and per project.
+
+## Part 4: retention per type and per project (step 94) (2026-12-26)
+
+Released version at the time: v0.5.0; under `[Unreleased]`.
+
+### What existed
+
+`gc.stopped_container_retention` (7d), `gc.images.retention` (off),
+`gc.build_cache_retention` (7d), and project-wide retention
+(`projects.<name>.retention` / `com.orca.retention`, the longer wins).
+
+### Decisions (made with the user)
+
+- **Extend the existing keys**, no new `retention:` block:
+  `gc.volumes.retention`, `projects.<name>.{containers,images,volumes}.retention`.
+  `gc.containers.retention` stays invalid (`gc.stopped_container_retention`
+  is the one key).
+- **A project's value replaces the global one**, shorter or longer, within
+  bounds.
+- **Volume retention off by default** (no plan changes on upgrade).
+- **Bounds are configuration errors**: `gc.retention_bounds.min` (1d) and
+  `.max` (0, none) apply to per-type project retentions; only `max` to
+  `projects.<name>.retention` (it only adds protection); a
+  `com.orca.retention` label above `max` is capped, with the reason.
+
+### Implemented
+
+- `gc.Policy`: `VolumeRetention`, `RetentionMin` (default 1d),
+  `RetentionMax`; `ProjectPolicy.Retentions map[Type]time.Duration`.
+  `Validate` checks the bounds (`checkBound`) and min ≤ max.
+- `roots.go`: `retention()` picks the project's value, else the global one,
+  and names the setting in the reason ("… of project ci
+  (projects.ci.containers.retention)"); the reasons of global retentions
+  are unchanged. New `volume-retention` root (last used, else created).
+  `projectRoot` caps at the maximum.
+- Plans record `volume_retention`, `retention_min`, `retention_max`, and
+  each project's `retentions`.
+- Config: `keepRule` (type rule plus `retention`) for `gc.images`,
+  `gc.volumes` and `projects.<name>.<type>`; a project type entry with only
+  a retention creates no deletion rule.
+
+### Tests
+
+- `TestRetentionOverrides` (shorter and longer project overrides, the
+  global value for others, image and volume overrides, volume retention,
+  label cap both ways, plan record), `TestParseRetentions` (defaults, all
+  keys, five refusals, no minimum on project retention, `--set`).
+- `TestParseDeletionPolicyRejects`: the "retention on a type" case now uses
+  `gc.containers` (`gc.volumes.retention` is valid).
+- `TestExampleProjectsAreValid` now expects the example's 4 projects, a
+  budget and a container retention. **It had been failing since step 93**
+  (the example gained the `experiments` project after the full test run):
+  caught here.
+- Mutations: 12, all caught (one first broke the build and was redone).
+- Smoke test, read-only, on the host: bound errors through `--set`;
+  `gc.volumes.retention=365d` protects 159 volumes; a 1d override for
+  medical-saas leaves its volumes candidates.
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite (301.7 s), no
+  `orca-it-*` resource left.
+
+### Docs
+
+- `configs/example.yaml` (`gc.volumes.retention`, `gc.retention_bounds`, a
+  `ci` project with its own container retention), README, CHANGELOG
+  (Added), `docs/gc-planning.md` §2 (roots table, per-project retention,
+  bounds) and the conflicts table.
+
+### Next
+
+- Step 95 (07 §3.1): image policies (keep latest N per repository, unused
+  tagged images, production images, registry-aware penalty).

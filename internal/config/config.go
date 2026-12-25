@@ -136,21 +136,23 @@ type file struct {
 
 		BudgetPriority *bool `yaml:"budget_priority"`
 
-		Images *struct {
-			typeRule  `yaml:",inline"`
-			Retention *dur `yaml:"retention"`
-		} `yaml:"images"`
+		RetentionBounds *struct {
+			Min *dur `yaml:"min"`
+			Max *dur `yaml:"max"`
+		} `yaml:"retention_bounds"`
+
+		Images     *keepRule `yaml:"images"`
 		Containers *typeRule `yaml:"containers"`
-		Volumes    *typeRule `yaml:"volumes"`
+		Volumes    *keepRule `yaml:"volumes"`
 		BuildCache *typeRule `yaml:"build_cache"`
 	} `yaml:"gc"`
 	Projects map[string]*struct {
 		// "strict" or "none".
 		Protection *string   `yaml:"protection"`
 		Retention  *dur      `yaml:"retention"`
-		Images     *typeRule `yaml:"images"`
-		Containers *typeRule `yaml:"containers"`
-		Volumes    *typeRule `yaml:"volumes"`
+		Images     *keepRule `yaml:"images"`
+		Containers *keepRule `yaml:"containers"`
+		Volumes    *keepRule `yaml:"volumes"`
 		MaxStorage *size     `yaml:"max_storage"`
 	} `yaml:"projects"`
 	History *struct {
@@ -174,6 +176,13 @@ type file struct {
 type typeRule struct {
 	Enabled  *bool    `yaml:"enabled"`
 	MinScore *float64 `yaml:"min_score"`
+}
+
+// keepRule is a type rule with the type's retention (gc.images,
+// gc.volumes, projects.<name>.<type>).
+type keepRule struct {
+	typeRule  `yaml:",inline"`
+	Retention *dur `yaml:"retention"`
 }
 
 // apply sets the rule's present keys over dst.
@@ -412,12 +421,20 @@ func Parse(data []byte) (Config, error) {
 		if b := cfg.Failures.Retry.Backoff; b <= 0 || b > time.Minute {
 			return Config{}, fmt.Errorf("gc.retry.backoff: %s is not between 0 and 1m", b)
 		}
-		var images *typeRule
+		var images, vols *typeRule
 		if i := g.Images; i != nil {
 			images = &i.typeRule
 			setIf(&cfg.GC.ImageRetention, (*time.Duration)(i.Retention))
 		}
-		for t, r := range map[gc.Type]*typeRule{gc.Image: images, gc.Container: g.Containers, gc.Volume: g.Volumes, gc.BuildCache: g.BuildCache} {
+		if v := g.Volumes; v != nil {
+			vols = &v.typeRule
+			setIf(&cfg.GC.VolumeRetention, (*time.Duration)(v.Retention))
+		}
+		if b := g.RetentionBounds; b != nil {
+			setIf(&cfg.GC.RetentionMin, (*time.Duration)(b.Min))
+			setIf(&cfg.GC.RetentionMax, (*time.Duration)(b.Max))
+		}
+		for t, r := range map[gc.Type]*typeRule{gc.Image: images, gc.Container: g.Containers, gc.Volume: vols, gc.BuildCache: g.BuildCache} {
 			rule := cfg.GC.Types[t]
 			r.apply(&rule)
 			cfg.GC.Types[t] = rule
@@ -441,9 +458,18 @@ func Parse(data []byte) (Config, error) {
 					}
 					cfg.Budgets[name] = int64(*p.MaxStorage)
 				}
-				for t, r := range map[gc.Type]*typeRule{gc.Image: p.Images, gc.Container: p.Containers, gc.Volume: p.Volumes} {
+				for t, r := range map[gc.Type]*keepRule{gc.Image: p.Images, gc.Container: p.Containers, gc.Volume: p.Volumes} {
 					if r == nil {
 						continue
+					}
+					if r.Retention != nil {
+						if pp.Retentions == nil {
+							pp.Retentions = map[gc.Type]time.Duration{}
+						}
+						pp.Retentions[t] = time.Duration(*r.Retention)
+					}
+					if r.Enabled == nil && r.MinScore == nil {
+						continue // only a retention
 					}
 					if pp.Types == nil {
 						pp.Types = map[gc.Type]gc.TypeRule{}

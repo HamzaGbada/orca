@@ -75,6 +75,9 @@ type PolicyRef struct {
 	ProjectRetention          bool     `json:"project_retention"`
 	BuildCacheRetention       string   `json:"build_cache_retention"`
 	ImageRetention            string   `json:"image_retention"`
+	VolumeRetention           string   `json:"volume_retention"`
+	RetentionMin              string   `json:"retention_min"`
+	RetentionMax              string   `json:"retention_max"`
 	ReviewRecent              string   `json:"review_recent"`
 	ReviewLarge               int64    `json:"review_large"`
 	Weights                   Weights  `json:"weights"`
@@ -92,6 +95,8 @@ type ProjectRef struct {
 	Protection string            `json:"protection,omitempty"`
 	Retention  string            `json:"retention,omitempty"`
 	Types      map[Type]TypeRule `json:"types,omitempty"`
+	// Retentions are the per-type retentions, by type.
+	Retentions map[Type]string `json:"retentions,omitempty"`
 }
 
 // Totals are the projected reclaims. Layers shared only between candidate

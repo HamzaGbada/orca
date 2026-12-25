@@ -50,15 +50,33 @@ A root keeps a resource, and everything it depends on, out of the candidates.
 | volume protection | absolute | yes | the volume safety model protects it (labels, patterns, paths, projects; see [volumes.md](volumes.md)) |
 | build cache in use | absolute | no | used by a running build |
 | build cache shared | absolute | no | shares storage with images: removing it frees nothing |
-| stopped-container retention | policy | yes | stopped container last used within `gc.stopped_container_retention` (7d) |
+| stopped-container retention | policy | yes | stopped container last used within `gc.stopped_container_retention` (7d), or its project's `projects.<name>.containers.retention` |
 | protected tag | policy | yes | image tag matches `gc.protected_tags` (`*:latest`; `*` matches any characters, including `/`) |
-| project retention | policy | yes | every resource of a project whose `com.orca.retention` label or `projects.<name>.retention` has not elapsed since its last activity (the longer of the two wins; an unreadable label keeps the project) |
+| project retention | policy | yes | every resource of a project whose `com.orca.retention` label or `projects.<name>.retention` has not elapsed since its last activity (the longer of the two wins, capped at `gc.retention_bounds.max`; an unreadable label keeps the project) |
 | project protection | policy | yes | every container, image and volume of a project with `projects.<name>.protection: strict`; what they use is kept through the mark phase |
-| image retention | policy | yes | image created, or last used by a container, within `gc.images.retention` (off by default) |
+| image retention | policy | yes | image created, or last used by a container, within `gc.images.retention` (off by default), or its project's `projects.<name>.images.retention` |
+| volume retention | policy | yes | volume last used (else created) within `gc.volumes.retention` (off by default), or its project's `projects.<name>.volumes.retention` |
 | build cache retention | policy | yes | record used within `gc.build_cache_retention` (7d) |
 
 Absolute roots can't be overridden by configuration. Each policy root is
 disabled by setting it to `0`, `[]` or `false`.
+
+**Per-project retention.** `projects.<name>.containers.retention`,
+`.images.retention` and `.volumes.retention` replace the global retention
+of that type for the project's own resources (its `com.orca.project` or
+Compose label), shorter or longer; other projects keep the global value.
+Build cache has no project. Precedence is unchanged: explicit protection
+(labels, volume rules, strict projects) first, then the project's value,
+then the type's, then the global defaults.
+
+**Retention bounds** (`gc.retention_bounds`, `min: 1d`, `max: 0` = none)
+limit what a project may set: a per-type project retention must lie
+between `min` and `max`, so no project makes its resources removable sooner
+than `min`; `projects.<name>.retention` only adds protection, so only `max`
+applies to it. Outside the bounds the configuration is refused. A
+`com.orca.retention` label above `max` is capped at it (labels can't fail
+the configuration), and the reason says so. The global retentions are not
+bounded.
 
 ## 3. Mark phase
 
@@ -217,6 +235,8 @@ protection.
 | `projects.X.protection: strict` with `projects.X.<type>.enabled: true` | the strict project can't delete anything |
 | `projects.X.volumes.enabled: true` with X in `volumes.protected_projects` | every volume of X is protected |
 | `projects.X.retention` with `gc.project_retention: false` | project retention is turned off |
+| `projects.X.<type>.retention` below `gc.retention_bounds.min` or above `max`; `projects.X.retention` above `max` | outside the retention bounds |
+| `gc.retention_bounds.min` above `max` | the bounds contradict each other |
 
 A conflict between a label and the configuration is resolved instead,
 because both come from different people: `com.orca.retention` and

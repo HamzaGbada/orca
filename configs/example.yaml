@@ -62,6 +62,14 @@ gc:
   # REVIEW, never changing a class. Off: budgets are only reported
   # (orca projects --budgets).
   budget_priority: false
+  # What a project may set (projects.<name>.<type>.retention and
+  # projects.<name>.retention): a per-type retention must lie between min
+  # and max, so no project makes its resources removable sooner than min; a
+  # project retention may not exceed max, and a longer com.orca.retention
+  # label is capped at it. Outside the bounds, the configuration is refused.
+  retention_bounds:
+    min: 1d
+    max: 0                         # 0 = no maximum
 
   # Deletion policy: which SAFE and REVIEW candidates orca gc may delete. It
   # never changes a class; orca plan lists what it would skip, and
@@ -88,6 +96,7 @@ gc:
     enabled: true
   volumes:
     enabled: false                 # volumes may hold data found nowhere else: opt in explicitly
+    retention: 0                   # keep volumes last used (else created) within this window (a policy root)
   build_cache:
     enabled: true
 
@@ -116,6 +125,10 @@ project_accounting: shared-pool
 #                                  # (like com.orca.retention; the longest of both wins)
 #     volumes: {enabled: true}     # overrides gc.volumes for this project
 #     images: {min_score: 20}
+#   ci:
+#     containers: {retention: 1d}  # replaces gc.stopped_container_retention for the
+#                                  # project's own stopped containers (also images:
+#                                  # gc.images.retention, volumes: gc.volumes.retention)
 #
 # Any key can also be set for one run with --set, e.g.
 #   orca plan --set gc.volumes.enabled=true --set projects.web.protection=strict

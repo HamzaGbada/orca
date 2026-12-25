@@ -23,6 +23,7 @@ const (
 	RootProjectRetention   = "project-retention"   // policy
 	RootCacheRetention     = "cache-retention"     // policy
 	RootImageRetention     = "image-retention"     // policy
+	RootVolumeRetention    = "volume-retention"    // policy
 	RootProjectProtection  = "project-protection"  // policy: projects.<name>.protection: strict
 )
 
@@ -53,12 +54,12 @@ func seedRoots(ix *index, p Policy) []Root {
 			if r.labelProtected() {
 				abs = append(abs, Root{id, RootLabel, true, true, "label " + labels.Protected})
 			}
-			if !c.Live && p.StoppedContainerRetention > 0 {
+			if ret, of := retention(p, r, Container, p.StoppedContainerRetention); !c.Live && ret > 0 {
 				ref := r.ageRef()
-				if !ref.IsZero() && ix.now.Sub(ref) <= p.StoppedContainerRetention {
+				if !ref.IsZero() && ix.now.Sub(ref) <= ret {
 					pol = append(pol, Root{id, RootContainerRetention, false, true, fmt.Sprintf(
-						"last used %s, within the %s retention for stopped containers",
-						duration.Ago(ix.now, ref), duration.Format(p.StoppedContainerRetention))})
+						"last used %s, within the %s retention for stopped containers%s",
+						duration.Ago(ix.now, ref), duration.Format(ret), of)})
 				}
 			}
 		case Image:
@@ -68,19 +69,29 @@ func seedRoots(ix *index, p Policy) []Root {
 			if tag, pat := protectedTag(r.image.RepoTags, p.ProtectedTags); tag != "" {
 				pol = append(pol, Root{id, RootProtectedTag, false, true, fmt.Sprintf("tag %s matches protected tag pattern %q", tag, pat)})
 			}
-			if p.ImageRetention > 0 {
+			if ret, of := retention(p, r, Image, p.ImageRetention); ret > 0 {
 				ref, what := r.lastUsed, "last used by a container"
 				if ref.IsZero() {
 					ref, what = r.created, "created"
 				}
-				if !ref.IsZero() && ix.now.Sub(ref) <= p.ImageRetention {
+				if !ref.IsZero() && ix.now.Sub(ref) <= ret {
 					pol = append(pol, Root{id, RootImageRetention, false, true, fmt.Sprintf(
-						"%s %s, within the %s image retention", what, duration.Ago(ix.now, ref), duration.Format(p.ImageRetention))})
+						"%s %s, within the %s image retention%s", what, duration.Ago(ix.now, ref), duration.Format(ret), of)})
 				}
 			}
 		case Volume:
 			if r.volume.State == volumes.Protected {
 				abs = append(abs, Root{id, RootVolumeProtection, true, true, "protected: " + strings.Join(r.volume.Reasons, "; ")})
+			}
+			if ret, of := retention(p, r, Volume, p.VolumeRetention); ret > 0 {
+				ref, what := r.lastUsed, "last used"
+				if ref.IsZero() {
+					ref, what = r.created, "created"
+				}
+				if !ref.IsZero() && ix.now.Sub(ref) <= ret {
+					pol = append(pol, Root{id, RootVolumeRetention, false, true, fmt.Sprintf(
+						"%s %s, within the %s volume retention%s", what, duration.Ago(ix.now, ref), duration.Format(ret), of)})
+				}
 			}
 		case BuildCache:
 			c := r.cache
@@ -106,13 +117,24 @@ func seedRoots(ix *index, p Policy) []Root {
 					"project %s has protection: strict (projects.%s.protection)", r.name, r.name)})...)
 			}
 			if p.ProjectRetention {
-				if root, ok := projectRoot(ix, r, pp.Retention); ok {
+				if root, ok := projectRoot(ix, r, pp.Retention, p.RetentionMax); ok {
 					pol = append(pol, memberRoots(ix, id, root)...)
 				}
 			}
 		}
 	}
 	return append(abs, pol...)
+}
+
+// retention is how long a resource of type t is kept: its project's
+// projects.<name>.<type>.retention, which replaces the global retention,
+// else the global one. of names the project setting for reasons, "" for
+// the global one.
+func retention(p Policy, r *resource, t Type, global time.Duration) (time.Duration, string) {
+	if d, ok := p.Projects[r.project.Name].Retentions[t]; ok {
+		return d, fmt.Sprintf(" of project %s (projects.%s.%s.retention)", r.project.Name, r.project.Name, ConfigKey(t))
+	}
+	return global, ""
 }
 
 // memberRoots applies a root to every member of a project.
@@ -144,9 +166,10 @@ func protectedTag(tags, patterns []string) (string, string) {
 // elapsed since its last activity. The retention comes from the
 // com.orca.retention label of the project's resources and from
 // projects.<name>.retention (configured, 0 if unset); when they disagree
-// the longest wins. An unreadable label value keeps the project: it fails
-// safe.
-func projectRoot(ix *index, p *resource, configured time.Duration) (Root, bool) {
+// the longest wins, up to max (gc.retention_bounds.max, 0 for none: only a
+// label can exceed it, the configuration can't). An unreadable label
+// value keeps the project: it fails safe.
+func projectRoot(ix *index, p *resource, configured, max time.Duration) (Root, bool) {
 	var labelled time.Duration
 	var raw, bad string
 	for _, e := range ix.g.Out(p.id) {
@@ -184,6 +207,11 @@ func projectRoot(ix *index, p *resource, configured time.Duration) (Root, bool) 
 		source = fmt.Sprintf("%s: %s (longer than its %s, which is ignored)", configKey, duration.Format(configured), source)
 	case configured > 0 && configured < labelled:
 		source = fmt.Sprintf("%s (longer than %s: %s, which is ignored)", source, configKey, duration.Format(configured))
+	}
+
+	if max > 0 && retention > max {
+		retention = max
+		source += fmt.Sprintf(", capped at gc.retention_bounds.max: %s", duration.Format(max))
 	}
 
 	last := ix.projects[p.name]

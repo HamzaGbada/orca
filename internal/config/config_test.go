@@ -12,6 +12,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/scheduler"
+	"github.com/HamzaGbada/orca/internal/shared/duration"
 )
 
 func TestParseEmptyIsDefault(t *testing.T) {
@@ -274,7 +275,7 @@ func TestParseDeletionPolicyRejects(t *testing.T) {
 	for name, data := range map[string]string{
 		"build cache per project":   "projects:\n  web: {build_cache: {enabled: true}}\n",
 		"unknown type":              "gc:\n  networks: {enabled: true}\n",
-		"retention on a type":       "gc:\n  volumes: {retention: 7d}\n",
+		"retention on a type":       "gc:\n  containers: {retention: 7d}\n", // gc.stopped_container_retention is the key
 		"bad protection":            "projects:\n  web: {protection: high}\n",
 		"strict and enabled":        "projects:\n  web:\n    protection: strict\n    images: {enabled: true}\n",
 		"retention while disabled":  "gc:\n  project_retention: false\nprojects:\n  web: {retention: 7d}\n",
@@ -551,5 +552,50 @@ func TestParseBudgets(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if cfg, err := Load("", "projects.web.max_storage=2GB", "gc.budget_priority=true"); err != nil || cfg.Budgets["web"] != 2_000_000_000 || !cfg.BudgetPriority {
 		t.Errorf("--set: %v %v %v", cfg.Budgets, cfg.BudgetPriority, err)
+	}
+}
+
+func TestParseRetentions(t *testing.T) {
+	cfg, err := Parse(nil)
+	if err != nil || cfg.GC.VolumeRetention != 0 || cfg.GC.RetentionMin != duration.Day || cfg.GC.RetentionMax != 0 {
+		t.Fatalf("defaults: volumes %v, bounds %v-%v, %v; want off, 1d, none", cfg.GC.VolumeRetention, cfg.GC.RetentionMin, cfg.GC.RetentionMax, err)
+	}
+	cfg, err = Parse([]byte(`gc:
+  volumes: {retention: 30d}
+  retention_bounds: {min: 12h, max: 60d}
+projects:
+  ci:
+    containers: {retention: 12h}
+    images: {retention: 14d, min_score: 10}
+    volumes: {retention: 60d}
+`))
+	ci := cfg.GC.Projects["ci"]
+	if err != nil || cfg.GC.VolumeRetention != 30*duration.Day || cfg.GC.RetentionMin != 12*time.Hour || cfg.GC.RetentionMax != 60*duration.Day ||
+		ci.Retentions[gc.Container] != 12*time.Hour || ci.Retentions[gc.Image] != 14*duration.Day || ci.Retentions[gc.Volume] != 60*duration.Day {
+		t.Fatalf("%+v %+v %v", cfg.GC, ci, err)
+	}
+	if _, only := ci.Types[gc.Container]; only || *ci.Types[gc.Image].MinScore != 10 {
+		t.Errorf("types %+v: a retention alone is no deletion rule; min_score is kept", ci.Types)
+	}
+	for name, tt := range map[string]struct{ data, want string }{
+		"below min": {"projects:\n  ci:\n    containers: {retention: 1h}\n", "projects.ci.containers.retention: 1h is below gc.retention_bounds.min (1d)"},
+		"zero":      {"projects:\n  ci:\n    volumes: {retention: 0}\n", "projects.ci.volumes.retention: 0 is below gc.retention_bounds.min (1d)"},
+		"above max": {"gc:\n  retention_bounds: {max: 30d}\nprojects:\n  ci:\n    images: {retention: 31d}\n", "projects.ci.images.retention: 31d is above gc.retention_bounds.max (30d)"},
+		"project above max": {"gc:\n  retention_bounds: {max: 30d}\nprojects:\n  ci: {retention: 90d}\n",
+			"projects.ci.retention: 90d is above gc.retention_bounds.max (30d)"},
+		"min above max": {"gc:\n  retention_bounds: {min: 7d, max: 1d}\n", "gc.retention_bounds: min 7d is above max 1d"},
+	} {
+		if _, err := Parse([]byte(tt.data)); err == nil || err.Error() != tt.want {
+			t.Errorf("%s: %v, want %q", name, err, tt.want)
+		}
+	}
+	// A short project retention only adds protection: no minimum applies.
+	if _, err := Parse([]byte("projects:\n  ci: {retention: 1h}\n")); err != nil {
+		t.Errorf("projects.ci.retention: 1h: %v", err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if cfg, err := Load("", "projects.ci.containers.retention=2d", "gc.volumes.retention=7d"); err != nil ||
+		cfg.GC.Projects["ci"].Retentions[gc.Container] != 2*duration.Day || cfg.GC.VolumeRetention != 7*duration.Day {
+		t.Errorf("--set: %+v %v", cfg.GC, err)
 	}
 }

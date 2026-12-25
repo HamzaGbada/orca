@@ -36,6 +36,16 @@ type Policy struct {
 	// ImageRetention keeps images created or last used by a container
 	// within this window (a policy root). 0 disables the policy root.
 	ImageRetention time.Duration
+	// VolumeRetention keeps volumes last used (else created) within this
+	// window (a policy root). 0 disables the policy root.
+	VolumeRetention time.Duration
+	// RetentionMin and RetentionMax bound what a project may configure
+	// (gc.retention_bounds): its per-type retentions must lie within
+	// them, and its project retention (projects.<name>.retention or
+	// com.orca.retention) may not exceed RetentionMax; a label above it
+	// is capped. RetentionMax 0 sets no maximum.
+	RetentionMin time.Duration
+	RetentionMax time.Duration
 
 	// ReviewRecent sends candidates created or used within this window to
 	// REVIEW instead of SAFE. 0 disables the heuristic.
@@ -85,6 +95,10 @@ type ProjectPolicy struct {
 	Retention time.Duration `json:"retention,omitempty"`
 	// Types override the per-type rules for the project's resources.
 	Types map[Type]TypeRule `json:"types,omitempty"`
+	// Retentions replace the global retention of a type (stopped
+	// containers, images, volumes) for the project's own resources,
+	// within the retention bounds.
+	Retentions map[Type]time.Duration `json:"retentions,omitempty"`
 }
 
 // DeletableTypes are the types a deletion rule applies to, in config order.
@@ -120,6 +134,7 @@ func DefaultPolicy() Policy {
 		ProtectedTags:             []string{"*:latest"},
 		ProjectRetention:          true,
 		BuildCacheRetention:       7 * duration.Day,
+		RetentionMin:              duration.Day,
 		ReviewRecent:              24 * time.Hour,
 		ReviewLarge:               10 * 1000 * 1000 * 1000,
 		Weights:                   Weights{Reclaim: 0.5, Age: 0.3, Activity: 0.2, Ambiguity: 0.3},
@@ -166,6 +181,9 @@ func (p Policy) Validate() error {
 	if p.MaxDeletion < 0 {
 		return fmt.Errorf("gc.max_deletion must not be negative")
 	}
+	if p.RetentionMax > 0 && p.RetentionMin > p.RetentionMax {
+		return fmt.Errorf("gc.retention_bounds: min %s is above max %s", duration.Format(p.RetentionMin), duration.Format(p.RetentionMax))
+	}
 	for _, t := range DeletableTypes {
 		if err := checkScore("gc."+ConfigKey(t)+".min_score", p.Types[t].MinScore); err != nil {
 			return err
@@ -182,6 +200,16 @@ func (p Policy) Validate() error {
 		}
 		if pp.Retention > 0 && !p.ProjectRetention {
 			return fmt.Errorf("%s.retention is set but gc.project_retention is false, which turns project retention off", key)
+		}
+		if err := p.checkBound(key+".retention", pp.Retention, false); err != nil {
+			return err
+		}
+		for _, t := range []Type{Container, Image, Volume} {
+			if d, ok := pp.Retentions[t]; ok {
+				if err := p.checkBound(key+"."+ConfigKey(t)+".retention", d, true); err != nil {
+					return err
+				}
+			}
 		}
 		for _, t := range DeletableTypes {
 			r, ok := pp.Types[t]
@@ -251,4 +279,18 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// checkBound checks a project's retention against gc.retention_bounds:
+// never above the maximum, and, when it replaces a global retention
+// (withMin), never below the minimum, which would make the project's
+// resources removable sooner than basic safety allows.
+func (p Policy) checkBound(key string, d time.Duration, withMin bool) error {
+	if withMin && d < p.RetentionMin {
+		return fmt.Errorf("%s: %s is below gc.retention_bounds.min (%s)", key, duration.Format(d), duration.Format(p.RetentionMin))
+	}
+	if p.RetentionMax > 0 && d > p.RetentionMax {
+		return fmt.Errorf("%s: %s is above gc.retention_bounds.max (%s)", key, duration.Format(d), duration.Format(p.RetentionMax))
+	}
+	return nil
 }

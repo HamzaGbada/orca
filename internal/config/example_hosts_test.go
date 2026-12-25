@@ -4,6 +4,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/HamzaGbada/orca/internal/modules/gc"
 )
 
 // The commented-out hosts example in configs/example.yaml must be valid
@@ -52,7 +54,7 @@ func TestExampleProjectsAreValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("uncommented projects example is invalid: %v", err)
 	}
-	if len(cfg.GC.Projects) != 2 {
-		t.Errorf("got %d projects, want 2", len(cfg.GC.Projects))
+	if len(cfg.GC.Projects) != 4 || cfg.Budgets["experiments"] == 0 || cfg.GC.Projects["ci"].Retentions[gc.Container] == 0 {
+		t.Errorf("got %d projects, budgets %v, ci %+v: want 4, a budget and a container retention", len(cfg.GC.Projects), cfg.Budgets, cfg.GC.Projects["ci"])
 	}
 }

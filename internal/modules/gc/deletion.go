@@ -69,6 +69,12 @@ func projectRefs(ps map[string]ProjectPolicy) map[string]ProjectRef {
 		if p.Retention > 0 {
 			ref.Retention = duration.Format(p.Retention)
 		}
+		for t, d := range p.Retentions {
+			if ref.Retentions == nil {
+				ref.Retentions = map[Type]string{}
+			}
+			ref.Retentions[t] = duration.Format(d)
+		}
 		refs[name] = ref
 	}
 	return refs

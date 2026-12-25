@@ -440,6 +440,9 @@ func (a *Analysis) assemble(inv inventory.Inventory) Plan {
 			ProjectRetention:          a.policy.ProjectRetention,
 			BuildCacheRetention:       duration.Format(a.policy.BuildCacheRetention),
 			ImageRetention:            duration.Format(a.policy.ImageRetention),
+			VolumeRetention:           duration.Format(a.policy.VolumeRetention),
+			RetentionMin:              duration.Format(a.policy.RetentionMin),
+			RetentionMax:              duration.Format(a.policy.RetentionMax),
 			ReviewRecent:              duration.Format(a.policy.ReviewRecent),
 			ReviewLarge:               a.policy.ReviewLarge,
 			Weights:                   a.policy.Weights,
@@ -638,6 +641,8 @@ func protectSummary(roots []Root) string {
 			return "build cache retention"
 		case RootImageRetention:
 			return "image retention"
+		case RootVolumeRetention:
+			return "volume retention"
 		case RootProjectProtection:
 			return "project protection"
 		}

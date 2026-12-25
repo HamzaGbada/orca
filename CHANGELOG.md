@@ -33,6 +33,15 @@ change CLI output and JSON fields.
   REVIEW. A class never changes, and candidates other projects share are
   never moved up. `orca explain` says when a candidate was ranked first;
   plans in JSON carry it as `budget`.
+- **Retention per type and per project**: `gc.volumes.retention` (default
+  0, off) keeps volumes last used, else created, within the window.
+  `projects.<name>.containers.retention`, `.images.retention` and
+  `.volumes.retention` replace the global retention of that type for the
+  project's own resources, shorter or longer. `gc.retention_bounds`
+  (`min: 1d`, `max: 0` = none) limits what a project may set: a per-type
+  project retention outside the bounds, or a `projects.<name>.retention`
+  above `max`, is a configuration error; a `com.orca.retention` label above
+  `max` is capped, and the reason says so. Plans record the new settings.
 
 ## [0.5.0] - 2026-12-25
 
