@@ -36,6 +36,9 @@ type Policy struct {
 	// ImageRetention keeps images created or last used by a container
 	// within this window (a policy root). 0 disables the policy root.
 	ImageRetention time.Duration
+	// ImageKeepLatest keeps the N newest images (by creation time) of each
+	// repository, those in use included (a policy root). 0 disables it.
+	ImageKeepLatest int
 	// VolumeRetention keeps volumes last used (else created) within this
 	// window (a policy root). 0 disables the policy root.
 	VolumeRetention time.Duration
@@ -180,6 +183,9 @@ func (p Policy) Validate() error {
 	}
 	if p.MaxDeletion < 0 {
 		return fmt.Errorf("gc.max_deletion must not be negative")
+	}
+	if p.ImageKeepLatest < 0 {
+		return fmt.Errorf("gc.images.keep_latest must not be negative")
 	}
 	if p.RetentionMax > 0 && p.RetentionMin > p.RetentionMax {
 		return fmt.Errorf("gc.retention_bounds: min %s is above max %s", duration.Format(p.RetentionMin), duration.Format(p.RetentionMax))

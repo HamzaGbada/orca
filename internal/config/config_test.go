@@ -599,3 +599,17 @@ projects:
 		t.Errorf("--set: %+v %v", cfg.GC, err)
 	}
 }
+
+func TestParseImageKeepLatest(t *testing.T) {
+	if cfg, err := Parse([]byte("gc:\n  images: {keep_latest: 3, retention: 30d}\n")); err != nil || cfg.GC.ImageKeepLatest != 3 || cfg.GC.ImageRetention != 30*duration.Day {
+		t.Errorf("%d %v %v", cfg.GC.ImageKeepLatest, cfg.GC.ImageRetention, err)
+	}
+	if _, err := Parse([]byte("gc:\n  images: {keep_latest: -1}\n")); err == nil || err.Error() != "gc.images.keep_latest must not be negative" {
+		t.Errorf("negative: %v", err)
+	}
+	for _, data := range []string{"gc:\n  volumes: {keep_latest: 3}\n", "projects:\n  web:\n    images: {keep_latest: 3}\n"} {
+		if _, err := Parse([]byte(data)); err == nil {
+			t.Errorf("%q: keep_latest is a gc.images key only, want an error", data)
+		}
+	}
+}

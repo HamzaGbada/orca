@@ -237,8 +237,8 @@ func TestImageOriginByStore(t *testing.T) {
 		image("sha256:pulled", []string{"p"}, tags("pulled:1"), digest("docker.io/library/pulled@sha256:1")).
 		image("sha256:dangling", []string{"d"})
 	a := analyze(t, f.build(), DefaultPolicy())
-	if c := a.cand("image:sha256:pulled"); c.Class != Safe || !containsText(c.Reasons, "can be pulled again from its registry") {
-		t.Errorf("classic store: %+v, want SAFE, can be pulled again", c)
+	if c := a.cand("image:sha256:pulled"); c.Class != Safe || c.Risk != 2 || !containsText(c.Reasons, "can be pulled again from its registry") {
+		t.Errorf("classic store: %+v, want SAFE, risk 2, can be pulled again", c)
 	}
 
 	f.containerd = true
@@ -248,6 +248,9 @@ func TestImageOriginByStore(t *testing.T) {
 		!containsText(c.Reasons, "needs review: origin unknown: the containerd image store gives local builds a repository digest too") ||
 		containsText(c.Reasons, "can be pulled again") {
 		t.Errorf("containerd store: %+v, want REVIEW, origin unknown", c)
+	}
+	if c.Risk != 10 {
+		t.Errorf("containerd store: risk %d, want 10: a possible local build (5), doubled for REVIEW", c.Risk)
 	}
 	if got := class(a, "image:sha256:dangling"); got != Safe {
 		t.Errorf("containerd store, dangling image: %s, want SAFE (no tag to lose)", got)
@@ -306,5 +309,52 @@ func TestRetentionOverrides(t *testing.T) {
 	}
 	if got := a.Plan.Policy.Projects["ci"].Retentions; got[Container] != "1d" || got[Volume] != "7d" || a.Plan.Policy.RetentionMax != "10d" || a.Plan.Policy.VolumeRetention != "60d" {
 		t.Errorf("plan policy: %+v, ci %+v", a.Plan.Policy, got)
+	}
+}
+
+// gc.images.keep_latest keeps the N newest images of each repository,
+// those in use counting toward N; a registry port is not a tag.
+func TestKeepLatest(t *testing.T) {
+	img := func(f *fixture, id, tag string, days float64) *fixture {
+		return f.image("sha256:"+id, []string{id}, tags(tag), digest(tag+"@sha256:1"), created(daysAgo(days)), sizes(10, 0))
+	}
+	f := newFixture()
+	img(f, "a1", "app:1", 90)
+	img(f, "a2", "app:2", 60)
+	img(f, "a3", "app:3", 30)
+	img(f, "a4", "app:4", 10)
+	f.container("web", "web", "sha256:a4", "running", now)
+	img(f, "s1", "reg:5000/svc:a", 50)
+	img(f, "s2", "reg:5000/svc:b", 40)
+	img(f, "s3", "reg:5000/svc:c", 20)
+	img(f, "o1", "reg:5000/other:x", 5)
+	img(f, "t1", "tie:1", 7) // equal creation times: by ID
+	img(f, "t2", "tie:2", 7)
+	img(f, "t3", "tie:3", 7)
+	f.image("sha256:dang", []string{"dang"}, created(daysAgo(1)))
+
+	p := noReview()
+	p.ProtectedTags = nil
+	p.ImageKeepLatest = 2
+	a := analyze(t, f.build(), p)
+	for id, kept := range map[string]bool{"a1": false, "a2": false, "a3": true, "s1": false, "s2": true, "s3": true, "o1": true, "t1": true, "t2": true, "t3": false, "dang": false} {
+		c := a.cand("image:sha256:" + id)
+		if got := c.Class == Protected; got != kept {
+			t.Errorf("%s: %s %v, kept %v", id, c.Class, c.Reasons, kept)
+		}
+	}
+	if c := a.cand("image:sha256:a3"); !containsText(c.Reasons, "one of the 2 newest images of repository app (gc.images.keep_latest)") {
+		t.Errorf("a3: %v", c.Reasons)
+	}
+	if a.Plan.Policy.ImageKeepLatest != 2 {
+		t.Errorf("plan policy: %+v", a.Plan.Policy)
+	}
+
+	p.ImageKeepLatest = 0
+	a = analyze(t, f.build(), p)
+	for _, id := range []string{"a3", "s3"} {
+		if got := class(a, "image:sha256:"+id); got != Safe {
+			t.Errorf("keep_latest 0, %s: %s, want SAFE", id, got)
+		}
 	}
 }

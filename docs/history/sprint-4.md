@@ -304,3 +304,64 @@ Released version at the time: v0.5.0; under `[Unreleased]`.
 
 - Step 95 (07 §3.1): image policies (keep latest N per repository, unused
   tagged images, production images, registry-aware penalty).
+
+## Part 5: image policies (step 95) (2026-12-26)
+
+Released version at the time: v0.5.0; under `[Unreleased]`.
+
+### What existed
+
+Dangling, intermediate and unused tagged images detected;
+`gc.protected_tags` (keep tagged), `gc.images.retention` (remove unused
+after), and a recovery risk of 2 for pullable images, 5 for local builds.
+
+### Decisions (made with the user)
+
+- **`gc.images.keep_latest`**, global only, every image of the repository
+  counting (those in use included), newest by creation time.
+- **Default 0, off.**
+- **Production images: document the existing tools** (`orca.gc.protected`,
+  strict projects, `gc.protected_tags` such as `"*:prod*"`), no new key.
+- **Registry: offline**; on the containerd store, a tagged image scores as
+  a possible local build (risk 5, not 2), matching its "origin unknown"
+  REVIEW class from v0.5.0.
+
+### Implemented
+
+- `gc.Policy.ImageKeepLatest`; `Validate` refuses a negative value.
+- `roots.go`: `keepLatest()` groups images by repository (`repository()`:
+  the part before the last ":" after the last "/", so a registry port stays
+  in the repository), sorts each newest first (ID on ties) and keeps the
+  first N, as `keep-latest` policy roots: "one of the 2 newest images of
+  repository app (gc.images.keep_latest)". Short reason in the plan:
+  "newest of its repository".
+- `risk()` knows the store. Plans record `image_keep_latest`.
+- Config: `imgRule` (gc.images: `keepRule` plus `keep_latest`), so the key
+  is refused under `gc.volumes` and `projects.<name>.images`.
+
+### Tests
+
+- `TestKeepLatest`: in-use image counts toward N, registry port, equal
+  creation times by ID, dangling untouched, plan record, off at 0.
+- `TestImageOriginByStore`: risk 2 on the classic store, 10 (5 doubled for
+  REVIEW) on containerd; no test covered the risk before.
+- `TestParseImageKeepLatest`: parse, negative refused, the key refused
+  outside `gc.images`.
+- Mutations: 8, all caught.
+- Smoke test, read-only, on the host: `--set gc.images.keep_latest=2`
+  protects 74 images (PROTECTED images 38 → 75), with the reason in
+  `orca explain`.
+
+### Docs
+
+- `docs/gc-planning.md`: roots table (newest of its repository), the risk
+  on containerd, and a table mapping the guide's image keys onto Orca's.
+- `configs/example.yaml` (`keep_latest`), CHANGELOG (Added, Changed).
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite (190.9 s), no
+  `orca-it-*` resource left.
+
+### Next
+
+- Step 96 (07 §4): the volume recommendation engine (writable-layer growth,
+  persistent-path detection), recommendation only.

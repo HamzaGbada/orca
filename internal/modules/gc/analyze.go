@@ -381,7 +381,7 @@ func (a *Analysis) score() {
 		if ambiguity(r) != "" || sizeUnknown(r) {
 			b.Ambiguity = 1
 		}
-		c.Risk = risk(r, c)
+		c.Risk = risk(r, c, a.ix.inv.Host.ContainerdStore)
 		var reclaim float64
 		if w.Reclaim+w.Age > 0 {
 			reclaim = 100 * (w.Reclaim*b.Reclaim + w.Age*b.Age) / (w.Reclaim + w.Age)
@@ -397,7 +397,7 @@ func (a *Analysis) score() {
 
 // risk is the relative cost of removing a resource by mistake: how hard it
 // is to get back. REVIEW candidates count double.
-func risk(r *resource, c *Candidate) int {
+func risk(r *resource, c *Candidate, containerdStore bool) int {
 	n := 1
 	switch r.typ {
 	case BuildCache:
@@ -406,10 +406,12 @@ func risk(r *resource, c *Candidate) int {
 		switch {
 		case r.image.Kind != discovery.Tagged:
 			n = 1
-		case len(r.image.RepoDigests) > 0:
+		case len(r.image.RepoDigests) > 0 && !containerdStore:
 			n = 2 // pull again
 		default:
-			n = 5 // rebuild from source
+			// Rebuild from source: a local build, or on the containerd
+			// store, where every image has a digest, possibly one.
+			n = 5
 		}
 	case Container:
 		n = 3 // its writable layer is lost
@@ -440,6 +442,7 @@ func (a *Analysis) assemble(inv inventory.Inventory) Plan {
 			ProjectRetention:          a.policy.ProjectRetention,
 			BuildCacheRetention:       duration.Format(a.policy.BuildCacheRetention),
 			ImageRetention:            duration.Format(a.policy.ImageRetention),
+			ImageKeepLatest:           a.policy.ImageKeepLatest,
 			VolumeRetention:           duration.Format(a.policy.VolumeRetention),
 			RetentionMin:              duration.Format(a.policy.RetentionMin),
 			RetentionMax:              duration.Format(a.policy.RetentionMax),
@@ -643,6 +646,8 @@ func protectSummary(roots []Root) string {
 			return "image retention"
 		case RootVolumeRetention:
 			return "volume retention"
+		case RootKeepLatest:
+			return "newest of its repository"
 		case RootProjectProtection:
 			return "project protection"
 		}

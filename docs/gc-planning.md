@@ -55,6 +55,7 @@ A root keeps a resource, and everything it depends on, out of the candidates.
 | project retention | policy | yes | every resource of a project whose `com.orca.retention` label or `projects.<name>.retention` has not elapsed since its last activity (the longer of the two wins, capped at `gc.retention_bounds.max`; an unreadable label keeps the project) |
 | project protection | policy | yes | every container, image and volume of a project with `projects.<name>.protection: strict`; what they use is kept through the mark phase |
 | image retention | policy | yes | image created, or last used by a container, within `gc.images.retention` (off by default), or its project's `projects.<name>.images.retention` |
+| newest of its repository | policy | yes | one of the `gc.images.keep_latest` newest images (by creation time) of a repository (off by default); images in use count toward the number, an image tagged in several repositories counts in each, and a registry port (`host:5000/app`) is part of the repository |
 | volume retention | policy | yes | volume last used (else created) within `gc.volumes.retention` (off by default), or its project's `projects.<name>.volumes.retention` |
 | build cache retention | policy | yes | record used within `gc.build_cache_retention` (7d) |
 
@@ -68,6 +69,17 @@ Compose label), shorter or longer; other projects keep the global value.
 Build cache has no project. Precedence is unchanged: explicit protection
 (labels, volume rules, strict projects) first, then the project's value,
 then the type's, then the global defaults.
+
+**Image policies.** The guide's image keys map onto Orca's settings:
+
+| Guide | Orca |
+|---|---|
+| `remove_dangling` | dangling images are SAFE candidates (nothing to lose); the image deletion rule (`gc.images.enabled`, `min_score`) applies to them like to any image |
+| `remove_unused_after: 30d` | `gc.images.retention: 30d` |
+| `keep_latest: 3` | `gc.images.keep_latest: 3` |
+| `keep_tagged: true` | `gc.protected_tags: ["*"]` (every tag), or narrower patterns |
+| `keep_production: true` | the `orca.gc.protected` label on an image, `projects.<name>.protection: strict`, or `gc.protected_tags` such as `"*:prod*"` |
+| registry availability | offline: a repository digest means the image can be pulled again (risk 2); a local build, or any tagged image on the containerd store, can only be rebuilt (risk 5, and REVIEW). Orca does not contact registries |
 
 **Retention bounds** (`gc.retention_bounds`, `min: 1d`, `max: 0` = none)
 limit what a project may set: a per-type project retention must lie
@@ -179,7 +191,9 @@ from the rounded parts. Weights (`gc.weights`): reclaim 0.5, age 0.3,
 activity 0.2, ambiguity 0.3.
 
 **Risk** is the cost of being wrong: build cache and untagged images 1,
-pullable images 2, containers 3, anonymous volumes 4, locally built images 5,
+pullable images 2, containers 3, anonymous volumes 4, locally built images 5
+(on the containerd image store, where a local build has a repository digest
+too, every tagged image counts as possibly local: 5),
 named volumes 8, doubled for REVIEW. So, at equal size and age, build cache
 ranks above a pullable image (safety 100 against 50), which ranks above a
 named volume (12.5). **Efficiency** = reclaimable / risk (bytes per risk

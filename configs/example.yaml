@@ -91,6 +91,7 @@ gc:
   images:
     enabled: true
     retention: 0                   # keep images created or last used within this window (a policy root)
+    keep_latest: 0                 # keep the N newest images of each repository, in use or not (0 = off)
     # min_score: 60
   containers:
     enabled: true

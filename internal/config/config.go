@@ -141,7 +141,7 @@ type file struct {
 			Max *dur `yaml:"max"`
 		} `yaml:"retention_bounds"`
 
-		Images     *keepRule `yaml:"images"`
+		Images     *imgRule  `yaml:"images"`
 		Containers *typeRule `yaml:"containers"`
 		Volumes    *keepRule `yaml:"volumes"`
 		BuildCache *typeRule `yaml:"build_cache"`
@@ -183,6 +183,12 @@ type typeRule struct {
 type keepRule struct {
 	typeRule  `yaml:",inline"`
 	Retention *dur `yaml:"retention"`
+}
+
+// imgRule is gc.images: the image rule and retention, and keep_latest.
+type imgRule struct {
+	keepRule   `yaml:",inline"`
+	KeepLatest *int `yaml:"keep_latest"`
 }
 
 // apply sets the rule's present keys over dst.
@@ -425,6 +431,7 @@ func Parse(data []byte) (Config, error) {
 		if i := g.Images; i != nil {
 			images = &i.typeRule
 			setIf(&cfg.GC.ImageRetention, (*time.Duration)(i.Retention))
+			setIf(&cfg.GC.ImageKeepLatest, i.KeepLatest)
 		}
 		if v := g.Volumes; v != nil {
 			vols = &v.typeRule

@@ -42,6 +42,16 @@ change CLI output and JSON fields.
   project retention outside the bounds, or a `projects.<name>.retention`
   above `max`, is a configuration error; a `com.orca.retention` label above
   `max` is capped, and the reason says so. Plans record the new settings.
+- **`gc.images.keep_latest`** (default 0, off): keeps the N newest images
+  (by creation time) of each repository, those in use counting toward N.
+  `docs/gc-planning.md` maps the guide's image policies (keep tagged,
+  keep production, remove unused after, ...) onto Orca's settings.
+
+### Changed
+
+- On the containerd image store, a tagged image's recovery risk is 5 (a
+  possible local build), not 2 (pullable), matching its "origin unknown"
+  REVIEW class: such images rank lower in plans.
 
 ## [0.5.0] - 2026-12-25
 

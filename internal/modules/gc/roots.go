@@ -2,6 +2,7 @@ package gc
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ const (
 	RootCacheRetention     = "cache-retention"     // policy
 	RootImageRetention     = "image-retention"     // policy
 	RootVolumeRetention    = "volume-retention"    // policy
+	RootKeepLatest         = "keep-latest"         // policy: gc.images.keep_latest
 	RootProjectProtection  = "project-protection"  // policy: projects.<name>.protection: strict
 )
 
@@ -43,6 +45,7 @@ type Root struct {
 // several roots; each is listed.
 func seedRoots(ix *index, p Policy) []Root {
 	var abs, pol []Root
+	latest := keepLatest(ix, p.ImageKeepLatest)
 	for _, id := range ix.ids {
 		r := ix.res[id]
 		switch r.typ {
@@ -68,6 +71,10 @@ func seedRoots(ix *index, p Policy) []Root {
 			}
 			if tag, pat := protectedTag(r.image.RepoTags, p.ProtectedTags); tag != "" {
 				pol = append(pol, Root{id, RootProtectedTag, false, true, fmt.Sprintf("tag %s matches protected tag pattern %q", tag, pat)})
+			}
+			if repo, ok := latest[id]; ok {
+				pol = append(pol, Root{id, RootKeepLatest, false, true, fmt.Sprintf(
+					"one of the %d newest images of repository %s (gc.images.keep_latest)", p.ImageKeepLatest, repo)})
 			}
 			if ret, of := retention(p, r, Image, p.ImageRetention); ret > 0 {
 				ref, what := r.lastUsed, "last used by a container"
@@ -124,6 +131,54 @@ func seedRoots(ix *index, p Policy) []Root {
 		}
 	}
 	return append(abs, pol...)
+}
+
+// keepLatest maps the images among the n newest (by creation time, then
+// ID) of a repository to that repository; an image tagged in several
+// repositories is counted in each, and named after the first that keeps
+// it. Images in use count toward n.
+func keepLatest(ix *index, n int) map[string]string {
+	if n == 0 {
+		return nil
+	}
+	byRepo := map[string][]*resource{}
+	for _, id := range ix.ids {
+		r := ix.res[id]
+		if r.typ != Image {
+			continue
+		}
+		for _, tag := range r.image.RepoTags {
+			repo := repository(tag)
+			if !slices.Contains(byRepo[repo], r) {
+				byRepo[repo] = append(byRepo[repo], r)
+			}
+		}
+	}
+	kept := map[string]string{}
+	for _, repo := range sortedKeys(byRepo) {
+		imgs := byRepo[repo]
+		slices.SortFunc(imgs, func(a, b *resource) int {
+			if c := b.created.Compare(a.created); c != 0 {
+				return c
+			}
+			return strings.Compare(a.id, b.id)
+		})
+		for _, r := range imgs[:min(n, len(imgs))] {
+			if _, ok := kept[r.id]; !ok {
+				kept[r.id] = repo
+			}
+		}
+	}
+	return kept
+}
+
+// repository is the repository of a repository:tag reference; a registry
+// port ("host:5000/app:1") is not a tag.
+func repository(ref string) string {
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		return ref[:i]
+	}
+	return ref
 }
 
 // retention is how long a resource of type t is kept: its project's

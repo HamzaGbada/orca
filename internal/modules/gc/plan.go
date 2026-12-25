@@ -75,6 +75,7 @@ type PolicyRef struct {
 	ProjectRetention          bool     `json:"project_retention"`
 	BuildCacheRetention       string   `json:"build_cache_retention"`
 	ImageRetention            string   `json:"image_retention"`
+	ImageKeepLatest           int      `json:"image_keep_latest,omitempty"`
 	VolumeRetention           string   `json:"volume_retention"`
 	RetentionMin              string   `json:"retention_min"`
 	RetentionMax              string   `json:"retention_max"`
