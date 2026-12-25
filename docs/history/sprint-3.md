@@ -2189,3 +2189,32 @@ prints only for that store); the reference host uses the classic one.
 - Local (classic store): gofmt, vet (also `-tags integration`),
   `go test -race ./...`, the integration suite (163.7 s); no `orca-it-*`
   left.
+
+## Planning: Sprint 4.1, agentic skill (2026-12-25)
+
+- New guide chapter `dev-staff/orca-developer-guide/07-a-sprint-4.1-agentic-skill.md`,
+  rewriting `docs/claude-skill-proposal.md` for any harness that reads the
+  open Agent Skills format (Claude Code, Codex, Cursor, Gemini CLI,
+  Copilot, OpenCode…), not Claude Code only.
+- Decisions it records: the skill lives in the Orca repository (not a
+  branch), versioned with Orca; one harness-neutral `SKILL.md` plus thin
+  per-harness adapters (Claude Code permissions/plugin, Codex
+  `prefix_rule` rules, an AGENTS.md fallback); the agent never deletes.
+- Facts measured for it: output sizes on the reference host
+  (`orca plan --json` 849 KB, `plan --details` 112 KB, `plan` 2.3 KB,
+  `metrics` 1.4 KB, `report --summary` 0.5 KB); `orca gc --plan` writes into
+  the current directory, so the skill plans in a temporary one. Codex's
+  skill paths and rules come from OpenAI's documentation; other harnesses'
+  paths are marked "to verify".
+- Planning only: no code. Steps 108.1–108.8 are not yet in
+  `09-implementation-order.md`.
+
+## v0.5.0 released; Sprint 4.1 scheduled (2026-12-25)
+
+- The maintainer released v0.5.0: tag `v0.5.0` on `5da08fa`, which includes
+  the containerd image store fix.
+- `09-implementation-order.md`: new section "Sprint 4.1 — Agentic Skill
+  (Steps 108.1–108.8)" between Sprint 4 and Sprint 5, and a row in the
+  cross-reference table.
+- Decided with the user: `install.sh` does not install the skill; recorded
+  in the chapter (§3, step 108.5; the open question is closed).

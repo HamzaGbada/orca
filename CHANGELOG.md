@@ -7,6 +7,14 @@ change CLI output and JSON fields.
 
 ## [Unreleased]
 
+### Added
+
+- Configuration key `project_accounting` (`shared-pool` by default,
+  `physical`, `logical`): how project storage reports count what several
+  projects hold, such as a base layer their images share or a volume their
+  containers mount. Used by `orca projects` (next); for contributors, the
+  computation is `internal/modules/accounting`.
+
 ## [0.5.0] - 2026-12-25
 
 Execution you can trust and run unattended (the rest of Sprint 3): the SAFE

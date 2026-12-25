@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HamzaGbada/orca/internal/modules/accounting"
 	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/scheduler"
@@ -512,5 +513,23 @@ func TestParseScheduler(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if cfg, err := Load("", "scheduler.enabled=true", "scheduler.mode=disk-pressure"); err != nil || !cfg.Scheduler.Enabled || cfg.Scheduler.Mode != scheduler.DiskPressure {
 		t.Errorf("--set: %+v %v", cfg.Scheduler, err)
+	}
+}
+
+func TestParseProjectAccounting(t *testing.T) {
+	if cfg, _ := Parse(nil); cfg.ProjectAccounting != accounting.SharedPool {
+		t.Errorf("default %q, want shared-pool", cfg.ProjectAccounting)
+	}
+	for _, m := range []accounting.Mode{accounting.Physical, accounting.Logical, accounting.SharedPool} {
+		if cfg, err := Parse([]byte("project_accounting: " + string(m) + "\n")); err != nil || cfg.ProjectAccounting != m {
+			t.Errorf("%s: %q %v", m, cfg.ProjectAccounting, err)
+		}
+	}
+	if _, err := Parse([]byte("project_accounting: split\n")); err == nil || err.Error() != `project_accounting: "split" is not physical, logical or shared-pool` {
+		t.Errorf("unknown mode: %v", err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if cfg, err := Load("", "project_accounting=logical"); err != nil || cfg.ProjectAccounting != accounting.Logical {
+		t.Errorf("--set: %q %v", cfg.ProjectAccounting, err)
 	}
 }

@@ -144,6 +144,7 @@ projects:                                # optional per-project rules
   medical-rag: { protection: strict }
 hosts:                                   # optional: --host <name>, see docs/remote.md
   prod: { url: ssh://admin@prod.example.com }
+project_accounting: shared-pool          # how project reports count storage several projects share (physical, logical)
 history:                                 # optional: where orca gc keeps its audit logs
   dir: /srv/orca/history                 # default /var/lib/orca/history (root), ~/.local/state/orca/history
 ```

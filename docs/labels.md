@@ -41,12 +41,26 @@ to type: `docker volume create --label orca.gc.protected=true models`.
 | `orca.gc.persistent` | protects volumes |
 | `orca.gc.temporary` | makes an unused volume a `candidate` |
 | `com.orca.retention` | any value protects the volume until the policy engine evaluates durations (Sprint 3) |
-| `com.orca.project` | groups containers, images and volumes into projects (`orca graph`, `orca inventory`); can protect volumes through `volumes.protected_projects` |
-| `com.orca.environment`, `com.orca.owner` | recorded only; project accounting is Sprint 4 |
+| `com.orca.project` | groups containers, images and volumes into projects (`orca graph`, `orca inventory`); can protect volumes through `volumes.protected_projects`; attributes storage to projects (below) |
+| `com.orca.environment`, `com.orca.owner` | recorded only |
 
 When `com.orca.project` is absent, the Docker Compose project
 (`com.docker.compose.project`) is used, with `Source: "compose"` (lower
 confidence) instead of `"label"`.
+
+**Project storage accounting** (`internal/modules/accounting`) attributes
+what Docker stores to projects. A container belongs to its labelled
+project. An image or volume without its own label belongs to the projects
+of the containers using or mounting it (a pulled `postgres` image a
+project's containers run counts for that project), or to no project when
+none does. Image layers count once each, for every project holding an
+image that includes them. Build cache records carry no labels and belong
+to no project. What several projects hold is counted as
+`project_accounting` says: `shared-pool` (the default: each project gets
+what it alone holds, shared storage is listed by the projects sharing it),
+`physical` (shared storage is one total) or `logical` (split equally).
+This attribution is for reports only: GC protection and project retention
+use labels alone.
 
 ## Example
 

@@ -25,6 +25,7 @@ import (
 	"github.com/docker/go-units"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/HamzaGbada/orca/internal/modules/accounting"
 	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/pressure"
@@ -57,6 +58,9 @@ type Config struct {
 	// HistoryDir holds the audit logs of deleting runs; "" for the default
 	// (DefaultHistoryDir).
 	HistoryDir string
+	// ProjectAccounting is how storage several projects hold is counted
+	// in project reports.
+	ProjectAccounting accounting.Mode
 }
 
 // Host is a named Docker daemon.
@@ -81,6 +85,8 @@ func Default() Config {
 		GC:        gc.DefaultPolicy(),
 		Failures:  executor.DefaultPolicy,
 		Scheduler: scheduler.Default,
+
+		ProjectAccounting: accounting.DefaultMode,
 	}
 }
 
@@ -141,6 +147,9 @@ type file struct {
 	History *struct {
 		Dir *string `yaml:"dir"`
 	} `yaml:"history"`
+
+	ProjectAccounting *string `yaml:"project_accounting"`
+
 	Scheduler *struct {
 		Enabled  *bool   `yaml:"enabled"`
 		Level    *int    `yaml:"level"`
@@ -444,6 +453,11 @@ func Parse(data []byte) (Config, error) {
 			return Config{}, err
 		}
 		cfg.HistoryDir = dir
+	}
+	if m := f.ProjectAccounting; m != nil {
+		if cfg.ProjectAccounting = accounting.Mode(*m); !cfg.ProjectAccounting.Valid() {
+			return Config{}, fmt.Errorf("project_accounting: %q is not physical, logical or shared-pool", *m)
+		}
 	}
 	if s := f.Scheduler; s != nil {
 		if err := parseScheduler(&cfg.Scheduler, s.Enabled, s.Level, s.Mode, s.At, s.Day, (*time.Duration)(s.Interval)); err != nil {
