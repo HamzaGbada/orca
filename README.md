@@ -59,6 +59,8 @@ orca <command> [flags]
   inventory   Full resource inventory as JSON
   graph       Dependency graph: interactive HTML page (default), JSON or DOT
                                          [--format html|json|dot] [-o <file>] [--open]
+  projects    Storage and reclaimable space per project; one project's details [<project>]
+                                         [--sort size|reclaimable|name] [--reverse]
   plan        GC plan: what could be reclaimed, what is protected, and why [--details]
   plan diff   Compare two saved plans          <old-plan> <new-plan>
   gc          Garbage collection: --dry-run (same as plan), --plan (write a plan file),
@@ -91,6 +93,9 @@ orca daemon                             # GC on a schedule (scheduler: in the co
 orca metrics                            # orca_storage_bytes, orca_reclaimable_bytes{class="safe"}, ...: one "name value" per line
 orca metrics --json | jq .storage_bytes # the same for scripts; orca daemon also rewrites <history dir>/metrics.txt each cycle
 orca report                             # what Docker uses and what could be reclaimed
+orca projects                           # the same per project (com.orca.project or Compose), largest first
+orca projects medical-saas              # one project: storage, reclaimable, what it shares, its resources
+orca projects --set project_accounting=logical   # split shared layers and volumes between projects
 orca report --summary                   # the short version
 orca volumes --sort size                # every volume, largest first: kind, safety state, reason
 orca volumes --sort last-used           # least recently used first

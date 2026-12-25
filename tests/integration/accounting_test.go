@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/HamzaGbada/orca/internal/config"
 	"github.com/HamzaGbada/orca/internal/modules/accounting"
+	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/inventory"
 )
 
@@ -28,14 +30,32 @@ func TestProjectAccountingOnRealDocker(t *testing.T) {
 	}
 	inv := collect(t)
 	measured := measuredBytes(inv)
+	a, err := gc.Analyze(inv, config.Default().GC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want accounting.Reclaimable // the plan's own per-candidate sums
+	for _, c := range a.Plan.Candidates {
+		switch c.Class {
+		case gc.Safe:
+			want.Safe += c.ReclaimableSize
+		case gc.Review:
+			want.Review += c.ReclaimableSize
+		}
+	}
 
 	for _, mode := range []accounting.Mode{accounting.Physical, accounting.Logical, accounting.SharedPool} {
-		r := accounting.Account(inv, mode)
-		total := r.Shared.Total() + r.BuildCache
+		r := accounting.Account(inv, a.Plan.Candidates, mode)
+		total := r.Shared.Total() + r.BuildCache + r.UnattributedImages
+		reclaim := r.SharedReclaimable
+		reclaim.Safe += r.BuildCacheReclaimable.Safe
+		reclaim.Review += r.BuildCacheReclaimable.Review
 		ctrs := map[string]int{}
 		var names []string
 		for _, p := range r.Projects {
 			total += p.Usage.Total()
+			reclaim.Safe += p.Reclaimable.Safe
+			reclaim.Review += p.Reclaimable.Review
 			names = append(names, p.Name)
 			for _, id := range p.Containers {
 				ctrs[id]++
@@ -43,6 +63,9 @@ func TestProjectAccountingOnRealDocker(t *testing.T) {
 		}
 		if total != measured {
 			t.Errorf("%s: %d bytes attributed, %d measured", mode, total, measured)
+		}
+		if reclaim != want {
+			t.Errorf("%s: reclaimable %+v attributed, the plan's candidates sum to %+v", mode, reclaim, want)
 		}
 		for _, c := range inv.Containers {
 			if ctrs[c.ID] != 1 {
@@ -81,12 +104,11 @@ func TestProjectAccountingOnRealDocker(t *testing.T) {
 	}
 }
 
-// measuredBytes sums every known size of inv, each layer once.
+// measuredBytes sums every known size of inv: images as Docker counts
+// them (each layer once), containers' writable layers and logs, volumes,
+// build cache.
 func measuredBytes(inv inventory.Inventory) int64 {
-	var n int64
-	for _, l := range inv.Layers {
-		n += max(l.Size, 0)
-	}
+	n := inv.ImagesSize
 	for _, c := range inv.Containers {
 		n += max(c.SizeRw, 0) + max(c.Log.Size, 0)
 	}

@@ -9,11 +9,19 @@ change CLI output and JSON fields.
 
 ### Added
 
-- Configuration key `project_accounting` (`shared-pool` by default,
-  `physical`, `logical`): how project storage reports count what several
-  projects hold, such as a base layer their images share or a volume their
-  containers mount. Used by `orca projects` (next); for contributors, the
-  computation is `internal/modules/accounting`.
+- **`orca projects`**: storage per project (labelled `com.orca.project`,
+  or the Docker Compose project): images, containers' writable layers,
+  logs, volumes, total, and what the GC plan could reclaim (SAFE, and what
+  REVIEW adds), largest first (`--sort size|reclaimable|name`,
+  `--reverse`). An image or volume without a project label counts for the
+  projects of the containers using it; build cache belongs to no project.
+  `orca projects <name>` shows one project with its containers, images and
+  volumes. `--json` available.
+- Configuration key `project_accounting`: how storage several projects
+  hold is counted, `shared-pool` (default: listed apart, by the projects
+  sharing it), `physical` (one shared total) or `logical` (split equally).
+  The totals always add up to what Docker uses; image storage in layers of
+  unknown size (without root) is shown as "unattributed images".
 
 ## [0.5.0] - 2026-12-25
 

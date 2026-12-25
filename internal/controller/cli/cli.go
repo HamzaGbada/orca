@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
+	"github.com/HamzaGbada/orca/internal/modules/accounting"
 	"github.com/HamzaGbada/orca/internal/modules/discovery"
 	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
@@ -65,6 +66,9 @@ type Services struct {
 	// Scheduler is when orca daemon runs GC; Disk, the pressure thresholds.
 	Scheduler scheduler.Config
 	Disk      pressure.Thresholds
+	// Accounting is how orca projects counts storage several projects
+	// hold (project_accounting).
+	Accounting accounting.Mode
 	// ConfigSource is the configuration file in use, "" for defaults.
 	ConfigSource string
 	Close        func() error
@@ -105,8 +109,9 @@ type command struct {
 	// flags registers command-specific flags and returns the action to run.
 	flags func(fs *flag.FlagSet) func(ctx context.Context, env *env) error
 	// args names the positional arguments, e.g. "<resource>"; the command
-	// requires exactly that many.
-	args []string
+	// requires exactly that many, or none when optional is set.
+	args     []string
+	optional bool
 	// offline commands do not connect to Docker (e.g. comparing plan files).
 	offline bool
 }
@@ -134,6 +139,8 @@ var commands = []command{
 	{name: "report", summary: "Show the storage report and potential reclaim", flags: reportCmd},
 	{name: "inventory", summary: "Write the full resource inventory as JSON", flags: inventoryCmd},
 	{name: "graph", summary: "Write the dependency graph as an interactive HTML page, JSON or DOT", flags: graphCmd},
+	{name: "projects", summary: "Show storage and reclaimable space per project; one project's details with a name", flags: projectsCmd,
+		args: []string{"<project>"}, optional: true},
 	{name: "plan", summary: "Show the GC plan: what could be reclaimed and why (dry-run)", flags: planCmd},
 	{name: "plan diff", summary: "Compare two saved plans (orca plan --json > file, or orca gc --plan)", flags: planDiffCmd,
 		args: []string{"<old-plan>", "<new-plan>"}, offline: true},
@@ -205,11 +212,15 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		positional = append(positional, fs.Arg(0))
 		rest = fs.Args()[1:]
 	}
-	if len(positional) != len(cmd.args) {
+	if len(positional) != len(cmd.args) && !(cmd.optional && len(positional) == 0) {
 		if len(cmd.args) == 0 {
 			fmt.Fprintf(stderr, "orca %s: unexpected argument %q\n", cmd.name, positional[0])
 		} else {
-			fmt.Fprintf(stderr, "orca %s: expected %s\n", cmd.name, strings.Join(cmd.args, " "))
+			want := strings.Join(cmd.args, " ")
+			if cmd.optional {
+				want = "nothing or " + want
+			}
+			fmt.Fprintf(stderr, "orca %s: expected %s\n", cmd.name, want)
 		}
 		return exitUsage
 	}

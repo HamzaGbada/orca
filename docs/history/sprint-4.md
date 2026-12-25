@@ -87,3 +87,79 @@ Released version at the time: v0.5.0; under `[Unreleased]`.
 ### Next
 
 - Step 92: `orca projects`, usage and reclaimable storage per project.
+
+## Part 2: `orca projects` (step 92) (2026-12-25)
+
+Released version at the time: v0.5.0; under `[Unreleased]`.
+
+### Decisions (made with the user)
+
+- **Reclaimable: SAFE and what REVIEW adds**, from the GC plan; a
+  candidate image or volume several projects hold is counted as
+  `project_accounting` says, like usage.
+- **A table, and a one-project view** (`orca projects <name>`); `--json`
+  gives the full report (or the one project).
+- **`--sort size|reclaimable|name`** (default size) and `--reverse`; no
+  project, shared, unattributed images and build cache rows stay at the end.
+
+### Found on the reference host, fixed before finishing
+
+- **Image usage far below Docker's**: without root, 650 of 988 layer sizes
+  are unknown, so attributing by layer gave 29 GB of images out of Docker's
+  115.3 GB, and projects showed more reclaimable than usage (the plan uses
+  Docker's per-image unique size). Now an image's unique size (Docker
+  reports it without root) is charged to the image's projects, layers only
+  one image holds are not counted again, and per-layer sizes are used for
+  shared layers. What remains of Docker's image total is reported as
+  `UnattributedImages` ("unattributed images": layers of unknown size,
+  26.6 GB here). Images now add up to 115.3 GB and the total to 189.1 GB,
+  as `orca metrics` reports.
+- **Unreadable table**: a row per pool made it 150+ columns wide, mostly
+  with empty pools. Now one "shared" row, and in `shared-pool` mode a
+  "Shared by" list below the table, largest first, without pools where
+  nothing is measured (they stay in `--json`).
+
+### Implemented
+
+- `accounting.Account(inventory, candidates, mode)`: `Reclaimable{Safe,
+  Review}` per project, pool, shared, and build cache; PROTECTED and
+  EXTERNAL candidates count nothing. `UnattributedImages`, never negative.
+- `orca projects [<project>]` (`cli/projects.go`): the table (PROJECT,
+  SOURCE, IMAGES, CONTAINERS, LOGS, VOLUMES, TOTAL, SAFE, +REVIEW, then
+  shared, unattributed images, build cache, TOTAL), the mode and attribution
+  notes, the number of unknown sizes; the one-project view (storage,
+  reclaimable, what it shares with whom, its containers, images and
+  volumes). `Services.Accounting` from `project_accounting`.
+- Commands can take an optional positional argument (`command.optional`);
+  the usage error says "expected nothing or <project>".
+
+### Tests
+
+- Unit: `TestAccountReclaimable` (the three modes, build cache apart,
+  PROTECTED/EXTERNAL ignored, usage unchanged), `TestUniqueSizeWithoutLayerSizes`,
+  the unattributed clamp; the fixture now has realistic unique sizes (one
+  unknown, for the per-layer fallback) and an image total.
+- CLI, on the in-memory Docker: `TestProjectsJSON`, `TestProjectsTable`,
+  `TestProjectsOneProject`, `TestProjectsErrors`.
+- Integration: `TestProjectAccountingOnRealDocker` now checks that the
+  image part equals Docker's image total and that per-project reclaim adds
+  up to the plan's candidates, in every mode.
+- Mutations: 11, all caught in the end. "Zero pools listed" survived
+  first (the test host had no empty pool; an empty layer at different
+  positions is two layers, so an empty volume both projects mount was
+  used); two first broke the build and were redone.
+- Smoke test, read-only, on the host: the table, `orca projects flare`,
+  `--sort reclaimable`, `--set project_accounting=logical`, the errors.
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite (20 tests, 164.0 s), no
+  `orca-it-*` resource left.
+
+### Docs
+
+- README (command and examples), CHANGELOG (Added, replacing step 91's
+  entry), `docs/labels.md` (unique sizes, unattributed images, reclaim).
+
+### Next
+
+- Step 93: project budgets, violation detection, fair-share prioritization
+  (report-only).

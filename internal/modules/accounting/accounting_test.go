@@ -2,10 +2,12 @@ package accounting
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
 	"github.com/HamzaGbada/orca/internal/modules/discovery"
+	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/inventory"
 	"github.com/HamzaGbada/orca/internal/modules/layers"
 	"github.com/HamzaGbada/orca/internal/modules/project"
@@ -21,8 +23,9 @@ func ctr(id, image string, p project.Ref, rw, log int64) inventory.Container {
 	return inventory.Container{Container: engine.Container{ID: id, ImageID: image, SizeRw: rw}, Project: p, Log: inventory.Log{Size: log}}
 }
 
-func img(id string, p project.Ref) inventory.Image {
-	return inventory.Image{Image: discovery.Image{Image: engine.Image{ID: id}}, Project: p}
+// img is an image; unique is the part no other image shares (-1: unknown).
+func img(id string, p project.Ref, unique int64) inventory.Image {
+	return inventory.Image{Image: discovery.Image{Image: engine.Image{ID: id}}, Project: p, UniqueSize: unique}
 }
 
 func layer(id string, size int64, images ...string) *layers.Layer {
@@ -48,9 +51,10 @@ func host() inventory.Inventory {
 			ctr("cn", "solo", project.Ref{}, 0, 0),
 		},
 		Images: []inventory.Image{
-			img("imgA", compose("A")), img("imgB", label("B")),
-			img("pg", project.Ref{}), img("py", project.Ref{}), img("solo", project.Ref{}),
+			img("imgA", compose("A"), 100), img("imgB", label("B"), -1), // imgB's layers count one by one
+			img("pg", project.Ref{}, 500), img("py", project.Ref{}, 300), img("solo", project.Ref{}, 40),
 		},
+		ImagesSize: 2200 + 90, // Docker knows lu's 90 bytes; Orca doesn't
 		Layers: []*layers.Layer{
 			layer("base", 1000, "imgA", "imgB"),
 			layer("la", 100, "imgA"),
@@ -75,11 +79,12 @@ func host() inventory.Inventory {
 	}
 }
 
-// measured is everything with a known size on host().
-const measured = 2200 + 30 + 5 + 4750 + 100
+// measured is everything with a known size on host(), and the image bytes
+// only Docker's total knows (unattributed).
+const measured = 2200 + 30 + 5 + 4750 + 100 + 90
 
 func TestAccountMembers(t *testing.T) {
-	r := Account(host(), SharedPool)
+	r := Account(host(), nil, SharedPool)
 	want := []Project{
 		{Name: "A", Source: project.Compose, Containers: []string{"ca1", "cpa"}, Images: []string{"imgA", "pg"}, Volumes: []string{"vA", "vShared"}},
 		{Name: "B", Source: project.Label, Containers: []string{"cb1", "cpb"}, Images: []string{"imgB", "pg"}, Volumes: []string{"vB", "vBc", "vShared"}},
@@ -116,11 +121,14 @@ func TestAccountModes(t *testing.T) {
 			NoProject: {Images: 340 + 30, Volumes: 50},
 		}, Usage{}, nil},
 	} {
-		r := Account(host(), tt.mode)
+		r := Account(host(), nil, tt.mode)
 		if r.Mode != tt.mode || r.BuildCache != 100 || r.Shared != tt.shared || !reflect.DeepEqual(r.Pools, tt.pools) {
 			t.Errorf("%s: mode %s, build cache %d, shared %+v, pools %+v", tt.mode, r.Mode, r.BuildCache, r.Shared, r.Pools)
 		}
-		total := r.Shared.Total() + r.BuildCache
+		if r.UnattributedImages != 90 {
+			t.Errorf("%s: unattributed images %d, want 90 (lu)", tt.mode, r.UnattributedImages)
+		}
+		total := r.Shared.Total() + r.BuildCache + r.UnattributedImages
 		for _, p := range r.Projects {
 			if p.Usage != tt.projects[p.Name] {
 				t.Errorf("%s: project %q usage %+v, want %+v", tt.mode, p.Name, p.Usage, tt.projects[p.Name])
@@ -135,10 +143,10 @@ func TestAccountModes(t *testing.T) {
 
 func TestLogicalSplitAddsUp(t *testing.T) {
 	inv := inventory.Inventory{
-		Images: []inventory.Image{img("x", label("X")), img("y", label("Y")), img("z", label("Z"))},
+		Images: []inventory.Image{img("x", label("X"), 0), img("y", label("Y"), 0), img("z", label("Z"), 0)},
 		Layers: []*layers.Layer{layer("l", 100, "x", "y", "z"), layer("u", -1, "x", "y")},
 	}
-	r := Account(inv, Logical)
+	r := Account(inv, nil, Logical)
 	var got []Usage
 	for _, p := range r.Projects {
 		got = append(got, p.Usage)
@@ -147,10 +155,13 @@ func TestLogicalSplitAddsUp(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("shares %+v, want %+v (the byte that doesn't divide goes to the first)", got, want)
 	}
+	if r.UnattributedImages != 0 {
+		t.Errorf("unattributed %d: never negative, even when Docker's image total (0 here) is below what is attributed", r.UnattributedImages)
+	}
 }
 
 func TestAccountEmpty(t *testing.T) {
-	r := Account(inventory.Inventory{}, DefaultMode)
+	r := Account(inventory.Inventory{}, nil, DefaultMode)
 	if len(r.Projects) != 0 || r.Shared != (Usage{}) || r.Pools != nil || r.BuildCache != 0 || r.Mode != SharedPool {
 		t.Errorf("%+v", r)
 	}
@@ -164,5 +175,81 @@ func TestModeValid(t *testing.T) {
 	}
 	if Mode("split").Valid() || Mode("").Valid() {
 		t.Error("unknown mode valid")
+	}
+}
+
+func cand(t gc.Type, id string, class gc.Class, size int64) gc.Candidate {
+	return gc.Candidate{Type: t, ResourceID: id, Class: class, ReclaimableSize: size}
+}
+
+// Reclaimable follows the same owners and mode as usage: a candidate
+// container counts for its project, an image or volume for its holders,
+// build cache apart; PROTECTED and EXTERNAL candidates count nothing.
+func TestAccountReclaimable(t *testing.T) {
+	cands := []gc.Candidate{
+		cand(gc.Container, "ca1", gc.Safe, 10),
+		cand(gc.Image, "imgB", gc.Review, 200),
+		cand(gc.Image, "pg", gc.Safe, 501), // A and B
+		cand(gc.Image, "py", gc.Safe, 300), // no project
+		cand(gc.Volume, "vShared", gc.Review, 700),
+		cand(gc.Volume, "vA", gc.Protected, 4000),
+		cand(gc.BindMount, "/srv", gc.External, 0),
+		cand(gc.BuildCache, "c1", gc.Safe, 30),
+		cand(gc.BuildCache, "c2", gc.Review, 70),
+	}
+	for _, tt := range []struct {
+		mode     Mode
+		projects map[string]Reclaimable
+		shared   Reclaimable
+		pools    map[string]Reclaimable
+	}{
+		{Physical, map[string]Reclaimable{"A": {Safe: 10}, "B": {Review: 200}, NoProject: {Safe: 300}}, Reclaimable{Safe: 501, Review: 700}, nil},
+		{SharedPool, map[string]Reclaimable{"A": {Safe: 10}, "B": {Review: 200}, NoProject: {Safe: 300}}, Reclaimable{Safe: 501, Review: 700},
+			map[string]Reclaimable{"A B": {Safe: 501, Review: 700}, "A ": {}}},
+		{Logical, map[string]Reclaimable{"A": {Safe: 10 + 251, Review: 350}, "B": {Safe: 250, Review: 200 + 350}, NoProject: {Safe: 300}}, Reclaimable{}, nil},
+	} {
+		r := Account(host(), cands, tt.mode)
+		for _, p := range r.Projects {
+			if p.Reclaimable != tt.projects[p.Name] {
+				t.Errorf("%s: project %q reclaimable %+v, want %+v", tt.mode, p.Name, p.Reclaimable, tt.projects[p.Name])
+			}
+		}
+		if r.SharedReclaimable != tt.shared || r.BuildCacheReclaimable != (Reclaimable{Safe: 30, Review: 70}) {
+			t.Errorf("%s: shared %+v, build cache %+v", tt.mode, r.SharedReclaimable, r.BuildCacheReclaimable)
+		}
+		for _, pool := range r.Pools {
+			key := strings.Join(pool.Projects, " ")
+			if pool.Reclaimable != tt.pools[key] {
+				t.Errorf("%s: pool %q reclaimable %+v, want %+v", tt.mode, key, pool.Reclaimable, tt.pools[key])
+			}
+		}
+		if base := Account(host(), nil, tt.mode); !reflect.DeepEqual(usages(r), usages(base)) {
+			t.Errorf("%s: candidates changed the usage", tt.mode)
+		}
+	}
+}
+
+func usages(r Report) []Usage {
+	out := []Usage{r.Shared}
+	for _, p := range r.Projects {
+		out = append(out, p.Usage)
+	}
+	return out
+}
+
+// Without root, Orca often can't size layers, but Docker still reports each
+// image's unique size: that is what the image's projects are given.
+func TestUniqueSizeWithoutLayerSizes(t *testing.T) {
+	inv := inventory.Inventory{
+		Images:     []inventory.Image{img("x", label("X"), 400), img("y", label("Y"), 0)},
+		Layers:     []*layers.Layer{layer("own", -1, "x"), layer("both", -1, "x", "y")},
+		ImagesSize: 400 + 250,
+	}
+	r := Account(inv, nil, Physical)
+	if x := r.Projects[0]; x.Name != "X" || x.Usage != (Usage{Images: 400}) {
+		t.Errorf("X: %+v, want 400 bytes of images, all measured", x)
+	}
+	if r.Shared != (Usage{Unmeasured: 1}) || r.UnattributedImages != 250 {
+		t.Errorf("shared %+v, unattributed %d: want the shared layer unmeasured, its 250 bytes unattributed", r.Shared, r.UnattributedImages)
 	}
 }

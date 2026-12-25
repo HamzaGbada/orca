@@ -41,7 +41,7 @@ to type: `docker volume create --label orca.gc.protected=true models`.
 | `orca.gc.persistent` | protects volumes |
 | `orca.gc.temporary` | makes an unused volume a `candidate` |
 | `com.orca.retention` | any value protects the volume until the policy engine evaluates durations (Sprint 3) |
-| `com.orca.project` | groups containers, images and volumes into projects (`orca graph`, `orca inventory`); can protect volumes through `volumes.protected_projects`; attributes storage to projects (below) |
+| `com.orca.project` | groups containers, images and volumes into projects (`orca graph`, `orca inventory`); can protect volumes through `volumes.protected_projects`; attributes storage to projects (`orca projects`, below) |
 | `com.orca.environment`, `com.orca.owner` | recorded only |
 
 When `com.orca.project` is absent, the Docker Compose project
@@ -53,9 +53,12 @@ what Docker stores to projects. A container belongs to its labelled
 project. An image or volume without its own label belongs to the projects
 of the containers using or mounting it (a pulled `postgres` image a
 project's containers run counts for that project), or to no project when
-none does. Image layers count once each, for every project holding an
-image that includes them. Build cache records carry no labels and belong
-to no project. What several projects hold is counted as
+none does. Image storage counts once: the part of an image no other image
+shares (Docker reports it even without root) belongs to the image's
+projects, and a layer several images share to every project holding one of
+them; image storage in layers whose size is unknown is "unattributed".
+Build cache records carry no labels and belong to no project. What the GC
+plan could reclaim is attributed the same way, candidate by candidate. What several projects hold is counted as
 `project_accounting` says: `shared-pool` (the default: each project gets
 what it alone holds, shared storage is listed by the projects sharing it),
 `physical` (shared storage is one total) or `logical` (split equally).

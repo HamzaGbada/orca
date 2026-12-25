@@ -72,6 +72,7 @@ func Wire(cfg config.Config, dc Docker) *cli.Services {
 		Scheduler:    cfg.Scheduler,
 		Disk:         cfg.Disk,
 		ConfigSource: cfg.Source,
+		Accounting:   cfg.ProjectAccounting,
 		Close:        dc.Close,
 		// The Remover reaches the executor only when a deleting run asks
 		// for one (ADR 0002, rule 4).

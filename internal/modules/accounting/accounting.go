@@ -9,10 +9,15 @@
 // is for accounting only: GC protection and project retention use labels
 // alone.
 //
-// Image layers are counted once, by layer: a layer belongs to every project
-// holding an image that includes it. Storage held by more than one project
+// Image storage is counted once: the part of an image no other image
+// shares (its unique size, which Docker reports even when layer sizes are
+// unknown) belongs to the image's projects; a layer several images share
+// belongs to every project holding one of them. What Docker counts for
+// images but no known size explains (layers of unknown size) is reported
+// apart, unattributed. Storage held by more than one project
 // is handled as Mode says. Build cache records carry no labels: their
-// storage is reported apart, unattributed.
+// storage is reported apart, unattributed. What the GC plan could reclaim
+// is attributed the same way, by candidate (step 92).
 package accounting
 
 import (
@@ -20,6 +25,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/inventory"
 	"github.com/HamzaGbada/orca/internal/modules/project"
 )
@@ -66,6 +72,14 @@ type Usage struct {
 // Total is the sum of the sizes.
 func (u Usage) Total() int64 { return u.Images + u.Containers + u.Logs + u.Volumes }
 
+// Reclaimable is what the GC plan could free: its SAFE candidates, and what
+// its REVIEW candidates add. A lower bound: each candidate counts what
+// removing it alone frees, as in the plan.
+type Reclaimable struct {
+	Safe   int64 `json:"safe"`
+	Review int64 `json:"review"`
+}
+
 // Project is one project's resources and storage.
 type Project struct {
 	// Name is the project; NoProject for the storage no project holds.
@@ -78,34 +92,44 @@ type Project struct {
 	Containers []string `json:"containers"`
 	Images     []string `json:"images"`
 	Volumes    []string `json:"volumes"`
-	// Usage is its storage, counted as the report's Mode says.
-	Usage Usage `json:"usage"`
+	// Usage is its storage, and Reclaimable what the plan could free of
+	// it, counted as the report's Mode says.
+	Usage       Usage       `json:"usage"`
+	Reclaimable Reclaimable `json:"reclaimable"`
 }
 
 // Pool is storage held by exactly these projects (SharedPool mode).
 type Pool struct {
-	Projects []string `json:"projects"`
-	Usage    Usage    `json:"usage"`
+	Projects    []string    `json:"projects"`
+	Usage       Usage       `json:"usage"`
+	Reclaimable Reclaimable `json:"reclaimable"`
 }
 
 // Report attributes all of Docker's storage. In every mode the projects'
-// usage, Shared and BuildCache add up to everything measured.
+// usage, Shared, UnattributedImages and BuildCache add up to everything
+// measured.
 type Report struct {
 	Mode Mode `json:"mode"`
 	// Projects are sorted by name, NoProject last.
 	Projects []Project `json:"projects"`
 	// Shared is storage held by more than one project (Physical,
 	// SharedPool); zero in Logical mode, where it is split.
-	Shared Usage `json:"shared"`
+	Shared            Usage       `json:"shared"`
+	SharedReclaimable Reclaimable `json:"shared_reclaimable"`
 	// Pools break Shared down by the projects holding it (SharedPool only).
 	Pools []Pool `json:"pools,omitempty"`
+	// UnattributedImages is image storage in layers of unknown size: in
+	// Docker's image total, but no project can be given it.
+	UnattributedImages int64 `json:"unattributed_images"`
 	// BuildCache is the build cache's storage, attributed to no project.
-	BuildCache int64 `json:"build_cache"`
+	BuildCache            int64       `json:"build_cache"`
+	BuildCacheReclaimable Reclaimable `json:"build_cache_reclaimable"`
 }
 
-// Account attributes inv's storage to projects, counting shared storage as
-// mode says.
-func Account(inv inventory.Inventory, mode Mode) Report {
+// Account attributes inv's storage to projects, and what candidates (the
+// GC plan made from inv; nil for none) could reclaim, counting shared
+// storage as mode says.
+func Account(inv inventory.Inventory, candidates []gc.Candidate, mode Mode) Report {
 	a := accountant{mode: mode, projects: map[string]*Project{}, pools: map[string]*Pool{}}
 
 	ctrProject := make(map[string]string, len(inv.Containers))
@@ -121,6 +145,8 @@ func Account(inv inventory.Inventory, mode Mode) Report {
 	}
 
 	imgOwners := make(map[string][]string, len(inv.Images))
+	uniqueKnown := map[string]bool{}
+	var attributed int64 // image bytes given to projects or Shared
 	for _, img := range inv.Images {
 		owners := ownersOf(img.Project, users[img.ID])
 		imgOwners[img.ID] = owners
@@ -128,8 +154,17 @@ func Account(inv inventory.Inventory, mode Mode) Report {
 			p := a.project(o, sourceIf(img.Project, o))
 			p.Images = append(p.Images, img.ID)
 		}
+		if img.UniqueSize >= 0 {
+			uniqueKnown[img.ID] = true
+			a.charge(owners, imageBytes, img.UniqueSize)
+			attributed += img.UniqueSize
+		}
 	}
 	for _, l := range inv.Layers {
+		if len(l.Images) == 1 && uniqueKnown[l.Images[0]] {
+			continue // in its image's unique size
+		}
+		attributed += max(l.Size, 0)
 		var owners []string
 		for _, id := range l.Images {
 			owners = append(owners, imgOwners[id]...)
@@ -137,12 +172,14 @@ func Account(inv inventory.Inventory, mode Mode) Report {
 		a.charge(unique(owners), imageBytes, l.Size)
 	}
 
+	volOwners := make(map[string][]string, len(inv.Volumes))
 	for _, v := range inv.Volumes {
 		var mounting []string
 		for _, id := range v.Containers {
 			mounting = append(mounting, ctrProject[id])
 		}
 		owners := ownersOf(v.Project, mounting)
+		volOwners[v.Name] = owners
 		for _, o := range owners {
 			p := a.project(o, sourceIf(v.Project, o))
 			p.Volumes = append(p.Volumes, v.Name)
@@ -150,7 +187,29 @@ func Account(inv inventory.Inventory, mode Mode) Report {
 		a.charge(owners, volumeBytes, v.Size)
 	}
 
-	r := Report{Mode: mode, Shared: a.shared}
+	for _, c := range candidates {
+		f := safeBytes
+		switch c.Class {
+		case gc.Safe:
+		case gc.Review:
+			f = reviewBytes
+		default:
+			continue // PROTECTED and EXTERNAL reclaim nothing
+		}
+		switch c.Type {
+		case gc.Container:
+			a.charge([]string{ctrProject[c.ResourceID]}, f, c.ReclaimableSize)
+		case gc.Image:
+			a.charge(imgOwners[c.ResourceID], f, c.ReclaimableSize)
+		case gc.Volume:
+			a.charge(volOwners[c.ResourceID], f, c.ReclaimableSize)
+		case gc.BuildCache:
+			*f(nil, &a.cacheReclaim) += c.ReclaimableSize
+		}
+	}
+
+	r := Report{Mode: mode, Shared: a.shared, SharedReclaimable: a.sharedReclaim, BuildCacheReclaimable: a.cacheReclaim,
+		UnattributedImages: max(inv.ImagesSize-attributed, 0)}
 	for _, c := range inv.BuildCache {
 		r.BuildCache += c.Size
 	}
@@ -204,19 +263,23 @@ func less(a, b string) bool {
 
 func poolKey(projects []string) string { return strings.Join(projects, "\x00") }
 
-// field selects one size of a Usage.
-type field func(*Usage) *int64
+// field selects one size of a Usage or a Reclaimable.
+type field func(*Usage, *Reclaimable) *int64
 
-func imageBytes(u *Usage) *int64    { return &u.Images }
-func writableBytes(u *Usage) *int64 { return &u.Containers }
-func logBytes(u *Usage) *int64      { return &u.Logs }
-func volumeBytes(u *Usage) *int64   { return &u.Volumes }
+func imageBytes(u *Usage, _ *Reclaimable) *int64    { return &u.Images }
+func writableBytes(u *Usage, _ *Reclaimable) *int64 { return &u.Containers }
+func logBytes(u *Usage, _ *Reclaimable) *int64      { return &u.Logs }
+func volumeBytes(u *Usage, _ *Reclaimable) *int64   { return &u.Volumes }
+func safeBytes(_ *Usage, r *Reclaimable) *int64     { return &r.Safe }
+func reviewBytes(_ *Usage, r *Reclaimable) *int64   { return &r.Review }
 
 type accountant struct {
-	mode     Mode
-	projects map[string]*Project
-	pools    map[string]*Pool
-	shared   Usage
+	mode          Mode
+	projects      map[string]*Project
+	pools         map[string]*Pool
+	shared        Usage
+	sharedReclaim Reclaimable
+	cacheReclaim  Reclaimable
 }
 
 // project returns the named project, noting a source; label outranks
@@ -237,8 +300,8 @@ func (a *accountant) project(name string, src project.Source) *Project {
 // size is unknown and only counted as unmeasured.
 func (a *accountant) charge(owners []string, f field, size int64) {
 	if len(owners) == 1 {
-		u := &a.project(owners[0], "").Usage
-		add(u, f, size)
+		p := a.project(owners[0], "")
+		add(&p.Usage, &p.Reclaimable, f, size)
 		return
 	}
 	if a.mode == Logical {
@@ -253,11 +316,12 @@ func (a *accountant) charge(owners []string, f field, size int64) {
 					share++
 				}
 			}
-			add(&a.project(o, "").Usage, f, share)
+			p := a.project(o, "")
+			add(&p.Usage, &p.Reclaimable, f, share)
 		}
 		return
 	}
-	add(&a.shared, f, size)
+	add(&a.shared, &a.sharedReclaim, f, size)
 	if a.mode == SharedPool {
 		key := poolKey(owners)
 		p := a.pools[key]
@@ -265,14 +329,14 @@ func (a *accountant) charge(owners []string, f field, size int64) {
 			p = &Pool{Projects: owners}
 			a.pools[key] = p
 		}
-		add(&p.Usage, f, size)
+		add(&p.Usage, &p.Reclaimable, f, size)
 	}
 }
 
-func add(u *Usage, f field, size int64) {
+func add(u *Usage, r *Reclaimable, f field, size int64) {
 	if size < 0 {
 		u.Unmeasured++
 		return
 	}
-	*f(u) += size
+	*f(u, r) += size
 }
