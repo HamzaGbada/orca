@@ -72,11 +72,12 @@ func gcPlan() gc.Plan {
 			Recovered: 300, RecoveredExact: true}}
 }
 
+// writeGCPlan writes a plan file as orca gc --plan does (YAML).
 func writeGCPlan(t *testing.T, p gc.Plan) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "gc-plan.json")
+	path := filepath.Join(t.TempDir(), "gc-plan.yaml")
 	var b bytes.Buffer
-	if err := p.WriteJSON(&b); err != nil {
+	if err := p.WriteYAML(&b); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, b.Bytes(), 0o600); err != nil {
@@ -176,7 +177,9 @@ func TestGCExecute(t *testing.T) {
 	if !strings.Contains(stderr, "Audit log: /state/orca/history/gc-run-1.jsonl") {
 		t.Errorf("stderr lacks the audit log:\n%s", stderr)
 	}
-	for _, want := range []string{`Type "DELETE 300B" to delete them`, "1   container   old-name   100B   unused", "3 to delete, freeing 300B."} {
+	for _, want := range []string{"1   container   old-name   100B   unused", "3 to delete, freeing 300B.",
+		"is skipped.\n\nWARNING\n\nOrca will delete:\n\n  1 image\n  1 container\n  1 volume\n\nEstimated reclaim:\n  300B\n\n" +
+			"Type:\n\n    DELETE 300B\n\nto continue (anything else cancels): "} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, stderr)
 		}
@@ -277,6 +280,26 @@ func TestGCExecuteRefusals(t *testing.T) {
 	}
 }
 
+func TestGCExecuteReadsJSONPlans(t *testing.T) {
+	// Plan files written by orca 0.4.0 are JSON.
+	terminal(t, true)
+	p := gcPlan()
+	path := filepath.Join(t.TempDir(), "gc-plan.json")
+	var b bytes.Buffer
+	if err := p.WriteJSON(&b); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	x := &fakeExecutor{ops: []executor.Operation{completed("old-name", 250)}}
+	made := 0
+	code, _, stderr := runIn(withExecutor(x, &made), "DELETE 300B\n", "gc", "--execute", path)
+	if code != exitOK || x.ran == nil || !slices.Equal(x.ran.Selection.Candidates, p.Selection.Candidates) || x.ran.Daemon != p.Daemon {
+		t.Errorf("exit %d, ran %+v: %s", code, x.ran, stderr)
+	}
+}
+
 func TestGCExecuteReportsFailures(t *testing.T) {
 	terminal(t, true)
 	x := &fakeExecutor{ops: []executor.Operation{
@@ -305,7 +328,7 @@ func interactiveRun(t *testing.T, answers string, x *fakeExecutor) (stderr strin
 func TestInteractive(t *testing.T) {
 	// Everything approved: one run, in the deletion order.
 	x := &fakeExecutor{}
-	stderr, _, err := interactiveRun(t, "y\nY\nyes\ny\n", x)
+	stderr, _, err := interactiveRun(t, "y\nY\nyes\nDELETE 300B\n", x)
 	if err != nil || x.ran == nil || !slices.Equal(x.ran.Selection.Candidates, []string{"container:old", "image:img", "volume:vol"}) {
 		t.Fatalf("err %v, ran %+v\n%s", err, x.ran, stderr)
 	}
@@ -313,7 +336,7 @@ func TestInteractive(t *testing.T) {
 		t.Errorf("origin %+v, want %+v", x.origin, want)
 	}
 	for _, want := range []string{"Candidate 1 of 3", "Type:   container\nName:   old-name\nSize:   100B\nScore:  50.0\nReason: unused",
-		"Delete the 3 approved resources, freeing at least 300B? [y/N]"} {
+		"\nWARNING\n\nOrca will delete:\n\n  1 image\n  1 container\n  1 volume\n\nEstimated reclaim:\n  at least 300B\n\nType:\n\n    DELETE 300B\n\nto continue"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, stderr)
 		}
@@ -322,27 +345,30 @@ func TestInteractive(t *testing.T) {
 	// The container kept: its image is kept without asking, the volume
 	// goes.
 	x = &fakeExecutor{}
-	stderr, _, err = interactiveRun(t, "n\ny\ny\n", x)
+	stderr, _, err = interactiveRun(t, "n\ny\nDELETE 100B\n", x)
 	if err != nil || x.ran == nil || !slices.Equal(x.ran.Selection.Candidates, []string{"volume:vol"}) {
 		t.Fatalf("err %v, ran %+v\n%s", err, x.ran, stderr)
 	}
 	if got := strings.Count(stderr, "Delete? [y/N]"); got != 2 {
 		t.Errorf("asked %d times, want 2 (not for the image)", got)
 	}
-	if !strings.Contains(stderr, "Kept: container old-name must be removed first, and you keep it.") {
+	if !strings.Contains(stderr, "Kept: container old-name must be removed first, and you keep it.") ||
+		!strings.Contains(stderr, "Orca will delete:\n\n  1 volume\n\nEstimated reclaim:\n  at least 100B\n") {
 		t.Errorf("stderr:\n%s", stderr)
 	}
 	if x.ran.Selection.Recovered != 100 || x.ran.Selection.RecoveredExact {
 		t.Errorf("subset recovered %d exact %v", x.ran.Selection.Recovered, x.ran.Selection.RecoveredExact)
 	}
 
-	// The final question declined, nothing approved, or the input ends:
-	// no executor at all.
+	// The phrase not typed, nothing approved, or the input ends: no
+	// executor at all.
 	for answers, want := range map[string]string{
-		"y\ny\ny\nn\n": "Cancelled: nothing was deleted.",
-		"n\nn\n":       "Nothing approved: nothing was deleted.",
-		"y\n":          "Cancelled: nothing was deleted.", // then end of input: the rest kept, the final question declined
-		"":             "Nothing approved: nothing was deleted.",
+		"y\ny\ny\nn\n":           "Cancelled: nothing was deleted.",
+		"y\ny\ny\ny\n":           "Cancelled: nothing was deleted.", // y no longer confirms
+		"y\ny\ny\nDELETE 100B\n": "Cancelled: nothing was deleted.", // the size of another set
+		"n\nn\n":                 "Nothing approved: nothing was deleted.",
+		"y\n":                    "Cancelled: nothing was deleted.", // then end of input: the rest kept, the final question declined
+		"":                       "Nothing approved: nothing was deleted.",
 	} {
 		x = &fakeExecutor{}
 		stderr, made, err := interactiveRun(t, answers, x)
@@ -380,8 +406,11 @@ func TestSavePlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "gc-plan-" + p.GeneratedAt.Local().Format("2006-01-02-150405") + ".json"; name != want {
+	if want := "gc-plan-" + p.GeneratedAt.Local().Format("2006-01-02-150405") + ".yaml"; name != want {
 		t.Errorf("name %q, want %q", name, want)
+	}
+	if b, _ := os.ReadFile(name); !strings.HasPrefix(string(b), "format: orca.plan/v1\n") {
+		t.Errorf("not a YAML plan:\n%.200s", b)
 	}
 	st, err := os.Stat(name)
 	if err != nil || st.Mode().Perm() != 0o600 {
@@ -418,6 +447,22 @@ func TestGCExecuteInterrupted(t *testing.T) {
 	code := Run(ctx, []string{"gc", "--execute", writeGCPlan(t, gcPlan())}, strings.NewReader("DELETE 300B\n"), &out, &errOut, withExecutor(x, &made))
 	if code != exitInterrupted || !strings.Contains(out.String(), "the run was stopped") || !strings.Contains(out.String(), "Aborted:    1") {
 		t.Errorf("exit %d, stdout:\n%s", code, out.String())
+	}
+}
+
+func TestGCExecuteInterruptedAtThePrompt(t *testing.T) {
+	// Ctrl-C instead of the phrase: nothing runs, orca exits as interrupted.
+	terminal(t, true)
+	r, w := io.Pipe() // nobody ever answers
+	defer w.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	x := &fakeExecutor{}
+	made := 0
+	var out, errOut bytes.Buffer
+	code := Run(ctx, []string{"gc", "--execute", writeGCPlan(t, gcPlan())}, r, &out, &errOut, withExecutor(x, &made))
+	if code != exitInterrupted || x.ran != nil || !strings.Contains(errOut.String(), "to continue") {
+		t.Errorf("exit %d, ran %v, stderr:\n%s", code, x.ran != nil, errOut.String())
 	}
 }
 

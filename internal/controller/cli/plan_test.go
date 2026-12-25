@@ -53,7 +53,7 @@ func TestPlanDiffIsOffline(t *testing.T) {
 
 func TestPlanDiffErrors(t *testing.T) {
 	old := writePlanFile(t, "old.json")
-	if code, _, stderr := run(mustNotConnect(t), "plan", "diff", old); code != exitUsage || !strings.Contains(stderr, "expected <old.json> <new.json>") {
+	if code, _, stderr := run(mustNotConnect(t), "plan", "diff", old); code != exitUsage || !strings.Contains(stderr, "expected <old-plan> <new-plan>") {
 		t.Errorf("one argument: exit %d, stderr %q", code, stderr)
 	}
 	bad := filepath.Join(t.TempDir(), "bad.json")

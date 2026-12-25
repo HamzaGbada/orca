@@ -26,6 +26,11 @@ type Store interface {
 	// cut short by a crash is left out, then and in later reads, and the
 	// next record starts after it. ErrBusy if another process holds it.
 	Open(name string) (Journal, [][]byte, error)
+	// Read returns the records of an existing journal without holding
+	// it, even while another process appends to it: a last record not
+	// complete yet is left out, as is one cut short by a crash. It never
+	// writes.
+	Read(name string) ([][]byte, error)
 	// Lock takes the lock called name, until Close or the end of the
 	// process; ErrBusy if another process holds it.
 	Lock(name string) (io.Closer, error)

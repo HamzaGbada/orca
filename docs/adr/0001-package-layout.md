@@ -34,7 +34,12 @@ tests/                    project-wide and integration tests
 
 The guide's "`internal/docker` is the only package that calls the Docker API"
 rule becomes "`internal/drivers/docker` is the only package that imports the
-Moby SDK". The guide's later components map onto modules: `graph`, `gc`,
+Moby SDK", and, so that nothing reaches Docker around it (the `docker`
+command, the socket over HTTP), "only `internal/drivers/` imports `os/exec`,
+`net` or `net/http`", with reviewed exceptions (`orca graph --open`). The
+driver follows the guide's file split (§37 of the Sprint 3 plan: one file
+per resource type, `client.go` for the connection), except that every
+removal stays in `remove.go` ([ADR 0002](0002-deletion-boundary.md)). The guide's later components map onto modules: `graph`, `gc`,
 `policy` and `project` will be `internal/modules/…`, and `containerd`,
 `buildkit` and `registry` adapters will be `internal/drivers/…`.
 
@@ -47,8 +52,10 @@ controller → modules → extensions ← drivers
 
 ## Consequences
 
-- Modules are tested with small fakes of `engine.Engine`, without a daemon.
-- `tests/architecture_test.go` enforces the rules: Moby imports, layer
-  dependencies, and a read-only allowlist of Docker API calls.
+- Modules are tested with small fakes of `engine.Engine`, or the in-memory
+  Docker of `internal/drivers/docker/dockertest` (ADR 0002), without a daemon.
+- `tests/architecture_test.go` enforces the rules: Moby imports, imports
+  that run programs or open connections, layer dependencies, and a
+  read-only allowlist of Docker API calls.
 - A new technology (containerd, btrfs) is a new driver; module code doesn't
   change.

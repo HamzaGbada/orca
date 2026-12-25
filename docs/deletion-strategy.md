@@ -64,7 +64,7 @@ flowchart LR
 | | 11 | [Greedy selection until the target](#11-greedy-selection-until-the-target) | Done, except stopping on the measured free space |
 | | 12 | [Disk pressure](#12-disk-pressure) | levels and the required amount done, the rest Sprint 3 |
 | | 13 | [Deleting in a safe order](#13-deleting-in-a-safe-order) | Done |
-| | 14 | [Check again, delete, verify](#14-check-again-delete-verify) | Done, with the audit log, the error policy, retries and crash recovery |
+| | 14 | [Check again, delete, verify](#14-check-again-delete-verify) | Done, with the SAFE check, the audit log, the error policy, retries and crash recovery |
 | | 15 | [Modes and safety levels](#15-modes-and-safety-levels) | modes and levels 0–2 done; levels 3–4 later |
 | 5. Smarter decisions | 16 | [Rules and their priority](#16-rules-and-their-priority) | partly done, the rest Sprint 4 |
 | | 17 | [The heat model](#17-the-heat-model) | Sprint 4 |
@@ -1398,6 +1398,36 @@ stateDiagram-v2
     ABORTED --> [*]
 ```
 
+**The SAFE check.** "Still garbage" has an exact meaning, the definition of
+`01-developer-guide.md` §4.6, and Orca checks all of it right before every
+attempt to delete:
+
+```text
+SAFE = not a GC root
+       AND not reachable from a GC root
+       AND no active references
+       AND policy permits deletion
+       AND resource type supports safe deletion
+       AND pre-delete validation succeeds
+```
+
+```text
+function safe(c, look, run):          # look: Docker as it is now
+    if c's type is not container, image, volume or build cache,
+       or c's data is outside Docker:          fail "type supports safe deletion"
+    if c is a root (running, in use, protected): fail "not a GC root"
+    if a root reaches c:                       fail "not reachable from a GC root"
+    if something uses or mounts c, and run has not removed it:
+                                               fail "no active references"
+    if the current policy skips c:             fail "policy permits deletion"
+    if c changed since the plan:               fail "pre-delete validation succeeds"
+    return a proof for this attempt            # the removal call needs it
+```
+
+A failing clause makes the item SKIPPED, with the clause in the reason. A
+REVIEW candidate a person chose can pass: its class decides who chooses it,
+not whether deleting it is safe.
+
 **When something fails:**
 
 - There is no "undo": a Docker deletion cannot be reversed.
@@ -1426,7 +1456,8 @@ prune. It never runs `rm -rf /var/lib/docker/...`.
 }
 ```
 
-**Status: Done**: checking again, deleting one resource per call and
+**Status: Done**: checking again (the SAFE check, `internal/modules/gc/safe.go`
+and `internal/modules/executor/safe.go`), deleting one resource per call and
 verifying (`internal/modules/executor`, `internal/drivers/docker/remove.go`),
 and the audit log (one `gc-run-<time>.jsonl` per run; `status` is
 `COMPLETED`, `SKIPPED`, `FAILED` or `ABORTED`), and the error policy: if a
@@ -1447,16 +1478,16 @@ person is involved, and how much an automatic run may touch.
 | Command | What it does |
 |---|---|
 | `orca gc --dry-run` | shows the plan and changes nothing |
-| `orca gc --interactive` | asks `Delete? [y/N]` for each candidate |
-| `orca gc --plan` | writes a plan file that a person can read |
-| `orca gc --execute <plan>` | runs exactly that file, after you type a confirmation such as `DELETE 54.2 GB` |
+| `orca gc --interactive` | asks `Delete? [y/N]` for each candidate, then the same typed confirmation for the approved ones |
+| `orca gc --plan` | writes a plan file that a person can read (YAML, `gc-plan-<time>.yaml`) |
+| `orca gc --execute <plan>` | runs exactly that file, after a warning counting what it deletes by type and a typed confirmation such as `DELETE 54.2GB` |
 
 ```mermaid
 flowchart LR
   p["orca gc --plan"] --> f[("plan file")]
   f --> h["A person reads it"]
   h --> e["orca gc --execute plan file"]
-  e --> c{"Type: DELETE 54.2 GB"}
+  e --> c{"WARNING, then<br/>Type: DELETE 54.2GB"}
   c -->|typed correctly| run["Strategy 14:<br/>check, delete, verify"]
   c -->|anything else| nothing["Nothing is deleted"]
 ```

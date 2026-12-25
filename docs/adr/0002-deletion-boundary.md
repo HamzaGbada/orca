@@ -2,7 +2,8 @@
 
 **Status:** accepted (Sprint 3, 2026-12-22); amended 2026-12-23 with the
 Docker implementation (images by ID, build cache by `All` plus an ID
-filter, the builder's reclaimed bytes; see "Amendment"). Amends
+filter, the builder's reclaimed bytes; see "Amendment"), and 2026-12-25
+(deleted layers, the in-memory Docker, the layer evictor). Amends
 [ADR 0001](0001-package-layout.md): the engine contract stays read-only, and
 deletion gets its own contract.
 
@@ -141,3 +142,33 @@ before anything is touched: no deletion set, a set failing
 it never holds the `Remover`, and `TestOnlyExecutorUsesRemover` still
 rejects it there. The plan file records the daemon's ID (`daemon.id`) for
 that check.
+
+## Amendment (2026-12-25): deleted layers, and the in-memory Docker
+
+- **Docker lists the layers it deletes.** On the classic image store,
+  `ImageRemove` answers `Deleted:` for the image and for each of its layers
+  no other image holds, by layer store ID (the OCI ChainID). The check of
+  the 2026-12-23 amendment took those for other images, so removing such an
+  image (a pulled one, typically: the images the tests built kept their
+  layers in the build cache) failed although it took effect. The driver now
+  accepts the image's own ChainIDs, computed from its `RootFS.Layers` read
+  before the removal; any other ID is still an error. Observed on Docker
+  29.2.1 (overlay2), with an imported image and a committed child of it.
+- **The guide's `DockerClient` (S3-024) is the two contracts**:
+  `engine.Engine` to read and `remover.Remover` to delete, kept apart as
+  this ADR decided. `RealDockerClient` is `internal/drivers/docker.Client`;
+  `MockDockerClient` is `internal/drivers/docker/dockertest.Docker`, an
+  in-memory Docker implementing both, used only by tests (bootstrap never
+  wires it). `dockertest.Contract` holds what Orca relies on (what the
+  lists report, what a removal without force refuses, `ErrNotFound` once
+  gone, the events): it runs against the in-memory Docker in the unit tests
+  and against Docker in the integration tests, so the two can't drift
+  apart. It is how the deleted-layers bug above was found.
+- **Layer eviction is not deletion.** The guide's `LayerEvictor` (S3-026)
+  is a third contract, `internal/extensions/evictor`, kept outside this
+  boundary: its only implementation (`internal/drivers/docker.LayerEvictor`)
+  holds no Docker client and answers `NOT_IMPLEMENTED`, and
+  `TestNothingUsesTheLayerEvictor` lets no module, controller or
+  `bootstrap` import it. Removing a single layer behind Docker's back is
+  exactly what this ADR rules out; any real implementation is Sprint 5
+  research and needs its own ADR ([storage-future.md](../storage-future.md)).

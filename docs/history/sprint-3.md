@@ -1508,3 +1508,631 @@ Released version at the time: v0.4.0; under `[Unreleased]`.
 
 - Step 79: the formal "SAFE" definition as an executable predicate that
   every execution path checks (06 §34).
+
+## Part 16: The SAFE definition as an executable predicate (step 79) (2026-12-24)
+
+Released version at the time: v0.4.0; under `[Unreleased]`.
+
+### Decisions (made with the user)
+
+- **One predicate, enforced at compile and run time.** `gc.Analysis.Safe`
+  checks the clauses a fresh look at Docker decides; the executor adds the
+  resource's live state and pre-delete validation, right before every
+  removal attempt (retries included). The removal call takes a proof
+  (`cleared`) that only a passing check makes, for that operation and that
+  attempt; without it, it panics before calling Docker. Every deleting path
+  (`orca gc --interactive`, `--execute`, `orca daemon`) runs through it.
+- **The predicate is the floor, not the class.** The six clauses say
+  nothing about REVIEW heuristics, so a REVIEW candidate someone selected
+  (`--include-review`, daemon level 2) can pass. The class and selection
+  checks (CheckOrder, Recheck, the level guard) stay on top, unchanged.
+- **A failing clause makes the operation SKIPPED, as a race**, never
+  FAILED: Docker changed under the run. It never stops a run, even with
+  `on_error: abort`. The reason names the clause.
+
+### Implemented
+
+- `internal/modules/gc/safe.go`: `Clause` (the six clauses of 06 §34),
+  `Unsafe{Clause, Why}` (`not SAFE (<clause>): <why>`), `Deletable(type)`
+  (containers, images, volumes, build cache), and `Analysis.Safe(id,
+  removed)`:
+  - type: not deletable, or an EXTERNAL volume;
+  - not a GC root: any root of the resource (running, in use, protected);
+  - not reachable: names the root's resource ("kept by container web
+    (container is running)");
+  - no active references: every incoming dependency edge (not project
+    membership) from a resource the run has not removed;
+  - policy: the current deletion policy's skip;
+  - unknown to the look: fails (validation).
+- `internal/modules/executor/safe.go`: `safe()` checks, in order, the
+  snapshot (a container not stopped, build cache "in use": not a GC root),
+  `Checker.Safe` (with the run's removed operations, tracked by candidate
+  ID in `byResource`), then `Checker.Recheck` as pre-delete validation.
+  `validate` returns the proof; `remove` refuses any other. The container
+  state check moved there from `validate`.
+- `Checker` gains `Safe`; `*gc.Analysis` implements it.
+- Behaviour change: build cache that is in use by a build right before its
+  removal is now skipped from the snapshot, not only when a new look sees
+  it. Skip reasons gain the `not SAFE (<clause>): ` prefix.
+- Docs: `docs/gc-planning.md` §10 and §11 (the clause table),
+  `docs/deletion-strategy.md` strategy 14 (the definition and its
+  pseudocode), `README.md` Safety, `CHANGELOG.md`.
+
+### Verification
+
+- Unit:
+  - gc: `TestSafeHolds` (a REVIEW candidate passes once its container is
+    removed), `TestSafeClauses` (each clause, on fixtures: running
+    container, protected volume, build in use, reachable image, image and
+    volume of a stopped container, disabled type, score too low, bind mount,
+    external volume, unknown resource), `TestSafeLayersAreNeverDeleted`,
+    `TestSafeIgnoresWhatTheRunRemoved` (and project membership is not a
+    reference), `TestUnsafeError`, `TestDeletable`;
+  - executor: `TestRunChecksSafeBeforeRemoving` (no `start` record, no
+    removal), `TestRunSafeKnowsWhatTheRunRemoved` (removed, outside the run,
+    and failed in the run with a plan that missed the dependency),
+    `TestRunSkipsBuildCacheInUse`, `TestRemoveNeedsTheProof` (no proof,
+    another operation's, an earlier or later attempt's).
+- Integration (real Docker, the test's own `orca-it-*` resources):
+  `TestSafeOnRealDocker`: on a fresh look the container and the volume are
+  SAFE, the image is not (its container uses it) until the container counts
+  as removed; then a container created after the plan uses the image and
+  mounts the volume: the run removes the planned container and skips both,
+  "not SAFE (no active references): container orca-it-...-late uses it" /
+  "mounts it". All integration tests pass (231 s); no `orca-it-*` resource
+  left.
+- **Mutation checks**: 20 rules broken on purpose. Two first broke the build
+  and were redone; one survived ("an operation the run holds counts as
+  removed even if it failed"): the test I first added for it ran the
+  referencing operation after the image, where the mutation changes
+  nothing. Now a test fails the container first, in a plan that misses the
+  dependency. 20 of 20 caught; nothing left mutated.
+- Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`: all pass.
+
+### Next
+
+- Step 80 (`ORCA-S3-023`): all GC modes, `--dry-run`, `--interactive`,
+  `--plan`, `--execute` (06 §35); most exist, so the step starts by checking
+  what is missing.
+
+## Part 17: GC modes, ORCA-S3-023 (step 80) (2026-12-25)
+
+Released version at the time: v0.4.0; under `[Unreleased]`.
+
+### What was already there
+
+Steps 70 and 71 built the four modes of 06 §35: `--dry-run` (as
+`orca plan`), `--interactive`, `--plan` and `--execute <plan>`, with the
+typed confirmations. Run again on the reference host (read-only, scratch
+`XDG_*` directories): `orca gc` without a mode is a usage error (exit 2),
+`--dry-run` and `--plan` work, and `--plan --json` writes the same plan to
+stdout and to the file. The one deviation from the guide (§25) left by step
+71: the plan file was JSON, not YAML.
+
+### Decisions (made with the user)
+
+- **Plan files become YAML** (`gc-plan-<time>.yaml`), and `--execute`
+  reads YAML or JSON, so 0.4.0 plan files keep working.
+- **`--json` keeps writing JSON to stdout**: it is for scripts; the file is
+  for people.
+
+### Implemented
+
+- `gc.Plan.WriteYAML`: the plan marshalled to JSON, parsed as a YAML node
+  tree (JSON is YAML, so the fields keep their JSON names and order),
+  restyled to block style without quotes, and encoded with a 2-space
+  indent. The encoder still quotes strings that would read as something
+  else (`"true"`, `"123"`, dates, `"a: b"`).
+- `gc.ReadPlan`: a file not starting with `{` is read as YAML, converted
+  to JSON, then read exactly as before (same format check, same errors
+  prefixed "not an Orca plan"). JSON files take the old path unchanged.
+  YAML duplicate keys are refused; comments are fine.
+- CLI: `savePlan` writes `gc-plan-<time>.yaml` (still mode 0600, never
+  overwriting); flag help; `orca plan diff` arguments `<old-plan>
+  <new-plan>` (it reads both formats).
+- Fixed on the way (left by step 78, never released): the usage text and
+  the `orca daemon` command summary and opt-in error still said it deletes
+  SAFE resources only; they now refer to `scheduler.level`.
+- Docs: `docs/gc-planning.md` §9 (both formats) and §11, the quick
+  reference; `docs/deletion-strategy.md` strategy 15; `README.md`;
+  `CHANGELOG.md` (Changed).
+
+### Verification
+
+- The reference host's real plan (858 candidates, 439 selected): JSON →
+  YAML → read back gives the identical plan; 845 KB of JSON become 699 KB
+  of YAML. `orca plan diff` of the 0.4.0-style JSON file and the new YAML
+  file: "same Docker state and same policy, No changes."
+- Unit: `TestPlanYAML` (block style, indent, tricky strings, YAML and JSON
+  read back identically, comments, refusals: other format version, not a
+  plan, a list, broken YAML, a duplicate key); `TestSavePlan` (name and
+  YAML content); the `--execute` tests now read YAML plan files;
+  `TestGCExecuteReadsJSONPlans`.
+- Integration: `TestExecutorEndToEndOnRealDocker` now executes the plan
+  read back from its YAML file, as `--plan` then `--execute` do; all
+  integration tests pass, no `orca-it-*` resource left.
+- **Mutation checks**: 10 rules broken on purpose, 8 caught; "indent 4"
+  survived first and is caught now that the test pins the layout. Two
+  survivors change nothing observable: reading JSON through the YAML path
+  (JSON is YAML; the separate path only keeps 0.4.0's reading exactly), and
+  not calling the encoder's `Close` (the single document is already
+  written by `Encode`).
+- Full suite: gofmt, `go mod tidy -diff` (`go.yaml.in/yaml/v3` was already
+  a dependency), vet (also `-tags integration`), `go test -race ./...`.
+
+### Not done
+
+- `docs/claude-skill-proposal.md` (untracked, the user's file) still names
+  `gc-plan-<time>.json`.
+
+### Next
+
+- Step 81: the CLI safety confirmation (06 §36): the warning listing what
+  will be deleted by type, then `Type: DELETE 54.2 GB to continue`.
+
+## Part 18: CLI safety confirmation (step 81) (2026-12-25)
+
+Released version at the time: v0.4.0; under `[Unreleased]`.
+
+### What was already there
+
+Since step 71, `orca gc --execute` listed the deletion set and asked for
+`DELETE <size>`, typed on a terminal. Missing against 06 §36: the
+`WARNING` block that counts what will be deleted by type and gives the
+estimated reclaim. `--interactive` ended with a plain `[y/N]`.
+
+### Decisions (made with the user)
+
+- **Both deleting modes** show the warning and need the typed phrase:
+  `--execute`, and `--interactive`'s last question (it was `[y/N]`), with the
+  size the approved candidates free.
+- **The list stays**: `--execute` still lists every resource, then ends
+  with the warning and the prompt.
+- **No bypass**: unattended deletion stays with `orca daemon`
+  (`scheduler.enabled`, `scheduler.level`), the "explicit configuration"
+  of §36. `--execute` always needs a terminal and the phrase.
+
+### Implemented
+
+- `cli.confirm(ctx, env, plan)`: writes `WARNING`, `Orca will delete:`, one
+  line per type with candidates in the deletion set, in the report's order
+  (images, containers, build cache, volumes: `typeCount`, so "1 image",
+  "31 build cache entries"), `Estimated reclaim:` (`at least ...` when part
+  is unknown), then `Type:` / `    DELETE <size>` / `to continue (anything
+  else cancels): `. The answer must be the phrase exactly (spaces around it
+  aside); anything else prints "Cancelled: nothing was deleted." Ctrl-C at
+  the prompt returns the interruption, and nothing runs.
+- `runExecute` and `interactive` both call it; the old prompt and the
+  `[y/N]` final question are gone. The size in the phrase is `size()` of
+  the selection's `recovered`, as before (`DELETE 300B`, `DELETE 54.2GB`:
+  no space, as orca prints sizes everywhere).
+
+### Docs
+
+- `docs/gc-planning.md` §11: the warning, with the guide's example; the
+  `--interactive` row and quick reference.
+- `docs/deletion-strategy.md` strategy 15: the modes table and diagram
+  (`DELETE 54.2GB`, as printed).
+- `README.md` usage example; `CHANGELOG.md` `[Unreleased]` → Changed.
+
+### Tests
+
+- `TestGCExecute`: the warning, byte for byte, after the list.
+- `TestInteractive`: the warning with `at least`, the phrase with the
+  approved size (`DELETE 100B` for the volume alone); `y` and the size of
+  the whole set no longer confirm.
+- New `TestGCExecuteInterruptedAtThePrompt`: Ctrl-C instead of the phrase
+  exits as interrupted, with no executor run.
+- **Mutation checks**: 9 rules broken on purpose, all caught after one fix:
+  "an interrupted prompt confirms" survived first, and is caught by the new
+  test. Also caught: any answer confirms; counting candidates outside the
+  set; listing types with zero; never "at least"; `--interactive`
+  confirming the whole set; `--execute` ignoring the answer; map order
+  instead of the guide's; no cancel message.
+- Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`. The integration tests don't reach the prompt (they
+  drive the executor), and the deleting modes are never run on the
+  reference host, so the prompt is covered by the unit tests only.
+
+### Next
+
+- Step 82: confirm every Docker call is isolated in the Docker driver
+  (06 §37); `TestOnlyDockerDriverImportsMoby` already enforces the import
+  side.
+
+## Part 19: Docker API isolation (step 82) (2026-12-25)
+
+Released version at the time: v0.4.0; under `[Unreleased]`.
+
+### Audit
+
+06 §37: no Docker API calls outside the Docker package. Already true:
+
+- Only `internal/drivers/docker` imports the Moby SDK
+  (`TestOnlyDockerDriverImportsMoby`); the guide's `internal/docker` is
+  `internal/drivers/docker` by ADR 0001.
+- Every other match for Docker is configuration text (`DOCKER_HOST`,
+  `unix://` URLs, the `unix://` prefix check of `engine.DaemonInfo`), not a
+  call. `os/exec` outside the drivers: only `graph.go`'s browser opener.
+  `internal/drivers/filesystem` reads the layer database under the data
+  root Docker reports: files, not the API.
+
+### Decisions (made with the user)
+
+- **Split the driver by resource type**, as §37 lays out, moving code
+  unchanged.
+- **Removals stay in `remove.go`** (ADR 0002: one file holds every deleting
+  call, enforced by `TestDockerDriverIsReadOnly`). Offered first as
+  "each resource file with its removal"; the conflict with ADR 0002 was
+  found while reading that test and put back to the user.
+- **Extend the architecture test** to the other ways around the driver.
+
+### Implemented
+
+- `internal/drivers/docker/resources.go` split into `containers.go`
+  (`Containers`, `ContainerDetails`), `images.go` (`Images`, `ImageLayers`,
+  `ImageHistory`, `overlay2LayerDirs`, `realTags`, `realDigests`),
+  `volumes.go` (`Volumes`, `VolumeUsage`), `networks.go` (`Networks`) and
+  `cache.go` (`BuildCache`). The shared helpers `notFound` and `parseTime`
+  (the latter also used by `Events`) moved to `client.go`, which otherwise
+  keeps connection, info, events and disk usage. Checked by script: all 14
+  declarations moved verbatim, each exactly once. `TestOverlay2LayerDirs`
+  moved to `images_test.go`.
+- `TestOnlyDriversReachOut` (`tests/architecture_test.go`): outside
+  `internal/drivers/`, no import of `os/exec`, `net` or `net/http(/…)`,
+  with a reviewed allowlist (`graph.go os/exec`). This catches reaching
+  Docker through the `docker` command or the socket over HTTP; it
+  complements `TestNoFilesystemMutation`, which already flags
+  `exec.Command` calls.
+
+### Docs
+
+- ADR 0001: the rule's second half and the file split (removals excepted).
+- `CONTRIBUTING.md` rule 1; `docs/storage-model.md` points at `images.go`.
+- `CHANGELOG.md` `[Unreleased]` → Changed: a contributors' note, no
+  behaviour change.
+
+### Tests
+
+- Mutations: emptying the allowlist and dropping the drivers' exemption are
+  both caught; planted `net/http/httputil` and `net` imports in a module
+  fail the test. The read-only rule still covers the new files: an
+  `ImageRemove` in `images.go` and a `BuildCachePrune` in `cache.go` are
+  caught by `TestDockerDriverIsReadOnly`.
+- Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; integration tests on real Docker pass (132.8 s),
+  no `orca-it-*` resource left.
+
+### Mishap
+
+- The first run of the split script stopped at its own check (it expected
+  17 declarations, there are 14), but the next shell line deleted
+  `resources.go` anyway. Restored from the copy taken just before; `git
+  status` showed the driver identical to the committed version, and the
+  split was redone with the deletion chained to the script's success.
+
+### Next
+
+- Step 83 (ORCA-S3-024): the `DockerClient` interface with
+  `RealDockerClient` and `MockDockerClient` (06 §38). `engine.Engine` plus
+  `remover.Remover` and the fakes in module tests already cover much of it.
+
+## Part 20: Mock Docker backend, ORCA-S3-024 (step 83) (2026-12-25)
+
+Released version at the time: v0.4.0; under `[Unreleased]`.
+
+### Decisions (made with the user)
+
+- **No new `DockerClient` interface.** The guide's interface is
+  `engine.Engine` (read) + `remover.Remover` (delete), kept apart by ADR
+  0002; `RealDockerClient` = `internal/drivers/docker.Client`;
+  `MockDockerClient` = `dockertest.Docker`, implementing both.
+- **Location `internal/drivers/docker/dockertest`**, next to the real
+  driver, like `net/http/httptest`; only tests import it.
+- **A shared contract**, run against the mock (unit tests) and real Docker
+  (integration tests, `orca-it-*` resources only).
+
+### Implemented
+
+- `dockertest.Docker` (`docker.go`): an in-memory daemon, safe for
+  concurrent use. State: `AddImage` (with `Layer`s: DiffID and size),
+  `AddContainer` (creates the named volumes it mounts that don't exist,
+  names anonymous ones), `SetState`, `AddVolume` (with a size),
+  `AddNetwork`, `AddCache`. Failures: `Fail(id, errs...)` (the next
+  removals naming it fail with these, in turn) and `Unavailable(err)`
+  (every call but `Close`). Reads return copies; `Images` computes
+  `SharedSize` from the layers, `ImagesSize`/`DiskUsage` count each layer
+  once, `VolumeUsage` counts the containers mounting a volume, `Info`
+  counts containers by state with the wall clock as `SystemTime`, and
+  every change is logged as Docker's event (tag, untag, delete, create,
+  start, die, destroy, prune). Its address is `dockertest://`, not a Unix
+  socket, so nothing measures a local data root. Removals refuse what
+  Docker refuses without force: a running, paused or restarting container;
+  an image a container uses (any state), an image another is built on, an
+  image named by a tag; a volume a container mounts (any state); build
+  cache in use. Missing resources are `engine.ErrNotFound`.
+- `dockertest.Contract(t, engine, remover, Fixture, prefix)`
+  (`contract.go`): the lists (states `running`/`created`, image IDs,
+  mounts, both tags of an image in two repositories, a volume's
+  RefCount); the refusals, with nothing untagged; each removal once, then
+  `ErrNotFound`, taking only its resource (a volume outlives its container;
+  the running container and its image stay); a child image, then the two,
+  top first; a build cache record; the destroy/delete events. `Fixture`
+  makes the resources: `Image`, `Child`, `Container`, `Volume`,
+  `CacheRecord`.
+- `TestContract` (in-memory fixture) and `TestDockerContractOnRealDocker`
+  (`tests/integration/contract_test.go`). The real fixture imports images
+  from a tarball (`docker import`: no build, no build cache) holding a
+  static `sleeper` binary built by the test, so a container can run
+  without pulling anything; `Child` is a `docker commit` of a container
+  with a file copied in (a commit of an unchanged container adds no layer:
+  observed).
+
+### Bug found by the contract (fixed)
+
+The first real run failed: "remove image ...: Docker also deleted image
+sha256:f3cb...". On the classic store `ImageRemove` lists, besides the
+image, each layer it deleted (by ChainID); the driver's check (ADR 0002,
+2026-12-23) took them for other images. The images of the earlier tests
+were built, and the build cache kept their layers, so this never showed;
+a pulled or imported image loses its layers with it. In v0.4.0, removing
+such an image is reported FAILED although it is gone (and `orca daemon`
+stops at that first failure).
+
+- Fix (`remove.go`): `RemoveImage` computes the image's ChainIDs from the
+  `RootFS.Layers` it already inspects (`chainIDs`, the formula of
+  `layers.ChainIDs`, which a driver can't import;
+  `TestChainIDsMatchTheLayersModule` keeps them equal), and
+  `removeImage` accepts those; any other deleted ID is still an error.
+- CHANGELOG `### Fixed`; ADR 0002 amendment (2026-12-25).
+
+### Tests
+
+- Mock mutations: 16 broken on purpose, all caught (one first broke the
+  build and was redone; "AddContainer changes the caller's mounts" survived
+  first, now checked).
+- Fix mutations, against real Docker: dropping the accepted layers (the
+  v0.4.0 bug), keeping only the bottom layer's ChainID, and a wrong ChainID
+  formula are all caught by `TestDockerContractOnRealDocker`. The last two
+  survived at first: the committed child had no layer of its own; caught
+  once a file is copied in before the commit.
+- Full suite: gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; all integration tests pass (136.3 s), no
+  `orca-it-*` resource left.
+
+### Docs
+
+- ADR 0002 (status line, amendment), ADR 0001 (consequences),
+  `CONTRIBUTING.md` (the in-memory Docker and the contract), CHANGELOG
+  (Fixed; the contributors' line).
+
+### Not done
+
+- The containerd image store answers removals with other digests
+  (manifests, configs); not checked: this host uses the classic store.
+- The existing per-module fakes are left as they are.
+
+### Next
+
+- Step 84: the executor test suite against the in-memory Docker (06 §39):
+  image/container/volume deletion, shared layers, protected resources,
+  running containers, races, failed deletion, daemon unavailable, partial
+  failure.
+
+## Part 21: Executor suite on the mock Docker, 06 §39 (step 84) (2026-12-25)
+
+Released version at the time: v0.4.0; under `[Unreleased]`.
+
+### Implemented
+
+- `dockertest.Docker.BeforeRemove(f)`: `f(id)` runs at the start of every
+  removal, without the lock held, so a test can change Docker between the
+  executor's last check and its removal call. `TestBeforeRemove`.
+- `internal/modules/executor/mockdocker_test.go`: the real executor
+  (`executor.New` with `NewInspector`, `NewPlanner`, `jsonl.Dir`, the
+  configuration's defaults, retry backoff 1 ms) on one in-memory host: two
+  images sharing a base layer, an untagged image, a protected one, an
+  image a running container uses, a stopped container mounting a volume,
+  an orphan volume and a build cache record. Ten tests, the guide's list:
+  `TestMockImageDeletion`, `…ContainerDeletion`, `…VolumeDeletion`,
+  `…SharedLayers` (a shared layer stays while an image holds it),
+  `…ProtectedImages`, `…RunningContainers`, `…RaceConditions` (a container
+  created on the image right before its removal: skipped, "kept by
+  container late"), `…FailedDeletion` (the dependents wait, reason pinned),
+  `…DaemonUnavailable`, `…PartialFailure`.
+
+### Tests
+
+- 7 mutations (snapshot check, the SAFE predicate, `on_error` abort, no
+  retry, dependents, daemon mode, the mock's hook): all caught. "Dependents
+  run after a failure" first survived (the SAFE check also stops them);
+  caught once the dependency reason is pinned.
+
+## Part 22: The first end-to-end GC cycle, ORCA-S3-025 (step 85) (2026-12-25)
+
+### Decisions (made with the user)
+
+- **Mock and real**: the whole CLI cycle runs on the in-memory Docker in
+  the unit tests, and on the local Docker in the integration tests.
+
+### Implemented
+
+- `bootstrap.Wire(cfg, Docker)`: what `Connect` did after connecting,
+  split out so a test can wire the in-memory Docker (`bootstrap.Docker` =
+  `engine.Engine` + `remover.Remover`). No behaviour change.
+- `tests/ptytest`: opens a pseudo-terminal (`/dev/ptmx`, unlock, `/dev/pts/N`;
+  Linux), so tests type the confirmation on a terminal, as a person does.
+- `tests/e2e_test.go`, `TestEndToEndCycleOnMockDocker`: `orca report` →
+  `gc --dry-run` → `gc --plan` → review (`gc.ReadPlan`: the exact deletion
+  set) → `gc --execute` with `DELETE <size>` typed → the GC report
+  (SUCCESS, counts by type) → Docker keeps exactly the protected image,
+  the running container and its image; one audit log; a new dry run frees
+  nothing.
+- `tests/integration/e2e_test.go`, `TestEndToEndCycleOnRealDocker`: the
+  built `orca` binary, temporary XDG directories (never the user's
+  configuration or history), on the local daemon. The plan it writes covers
+  the whole host: the review trims it to the test's own `orca-it-*`
+  resources by Docker ID (`Plan.Subset`), writes it, reads it back and
+  stops unless every candidate left is the test's. After the run, only the
+  test's resources are gone; the audit log is checked.
+
+### Tests
+
+- Both pass (real: 25.8 s); no `orca-it-*` resource left. The real run's
+  report: Images 1, Containers 1, Volumes 1, Build cache 0: the test
+  build's cache records were not in the deletion set, most likely marked
+  `Shared` with the test's image (a protecting root); not confirmed.
+
+### Not done
+
+- `orca scan`, `candidates`, `inspect` (the guide's names) are not added:
+  the user chose to map them in the docs to `orca report`/`inventory`,
+  `plan --details` and `explain`.
+
+## Part 23: LayerEvictor interface, ORCA-S3-026 (step 86) (2026-12-25)
+
+### Decisions (made with the user)
+
+- **Interface only in code**; registries, storage providers and the
+  secondary disk get a design document (Part 26).
+
+### Implemented
+
+- `internal/extensions/evictor`: `LayerEvictor` (`CanEvict`, `Evict`,
+  `Restore`), `LayerInfo`, `Decision`, `Verdict` `NOT_IMPLEMENTED`,
+  `ErrNotImplemented`.
+- `internal/drivers/docker.LayerEvictor`: holds no client; `CanEvict`
+  answers `NOT_IMPLEMENTED` ("analysis only"), `Evict`/`Restore` return
+  `ErrNotImplemented`. `TestLayerEvictorIsAnalysisOnly`.
+- `TestNothingUsesTheLayerEvictor`: only drivers may import the contract
+  (a planted import in a module was caught).
+- ADR 0002 amendment: eviction is outside the deletion boundary;
+  CONTRIBUTING rule 6.
+
+## Part 24: Layer rehydration metadata, ORCA-S3-027 (step 87) (2026-12-25)
+
+### Implemented
+
+- `layers.Layer.Rehydration` (`repository`, `registry_available`,
+  `possible`), filled by `Index.NoteRehydration(images)`: the first, in
+  order, repository among the repository digests of the images holding the
+  layer. `registry_available` stays `null`: Orca makes no network calls.
+  Called after every `BuildIndex` (`layers.Service.Snapshot`, the
+  inventory collector). In `orca layers --json` and `orca inventory`.
+- `TestNoteRehydration`. The plan's snapshot ID doesn't cover layers, so
+  plan files and `plan diff` are unchanged.
+- `storage-model.md` §4.
+
+## Part 25: Metrics without Prometheus, ORCA-S3-028 (step 88) (2026-12-25)
+
+### Decisions (made with the user)
+
+- **No Prometheus endpoint** (06 §46): Orca stays light, nothing else to
+  install, no port. Instead **`orca metrics`** (on demand; `--json`) and
+  **a file `orca daemon` rewrites** after each cycle. The text is the
+  Prometheus exposition format anyway, so existing tools can read it.
+
+### Implemented
+
+- `journal.Store.Read(name)`: a journal's records without holding it,
+  leaving out an incomplete last line; never writes (`jsonl.Dir.Read`, the
+  executor's test store). `TestDirReadWhileHeld`.
+- `executor.ReadHistory`: every run log's outcome (`end` or `recovered`
+  record; none: `UNFINISHED`), freed bytes and failed operations.
+  `TestReadHistory`.
+- `gc.Analysis.Inventory()`: the look the plan was made from, so storage
+  and plan come from the same snapshot.
+- `internal/modules/metrics`: `Compute(analysis, history)` and `WriteText`
+  (`# HELP`, `# TYPE`, samples): `orca_storage_bytes`,
+  `orca_storage_usage_ratio` (local daemon only), `orca_reclaimable_bytes`
+  and `orca_candidates_total` by class, `orca_protected_objects`,
+  `orca_gc_runs_total` by outcome, `orca_gc_reclaimed_bytes`,
+  `orca_gc_failed_operations`. `TestCompute` (exact text, on the mock).
+- `orca metrics [--json]` (`cli/metrics.go`); `Services.History`,
+  `WriteMetrics`, `MetricsFile`, wired in `bootstrap`.
+- `jsonl.Dir.Replace`: writes a file whole, atomically (temporary file,
+  sync, rename; mode 0600). `TestNoFilesystemMutation` allows its
+  `os.CreateTemp`, `os.Rename`, `os.Remove`. `TestDirReplace`.
+- `orca daemon` writes `<history dir>/metrics.txt` after each cycle: from
+  the cycle's own analysis, or a new one if the cycle deleted something;
+  nothing if the cycle couldn't look at Docker; a write failure is logged
+  ("metrics not updated"). Logged at start as `metrics_file`. The
+  scheduler loop is a package variable (`schedule`) so a test runs one
+  cycle. `TestMetricsCommand`, `TestDaemonWritesMetrics`.
+
+### Tests
+
+- 6 mutations (the daemon keeps the pre-run analysis, a stale analysis
+  after a failed cycle, REVIEW includes SAFE, PROTECTED not counted,
+  skipped counted as failed, recovered runs stay unfinished): all caught
+  in the end. Two survived first ("stale analysis",
+  "skipped counted as failed"): tests added (a second cycle with Docker
+  unavailable; skipped and aborted operations in the history).
+- Smoke test, read-only, on the host with temporary XDG directories:
+  `orca metrics` and `--json` work (189 GB used, 94.5 % disk, 563 SAFE
+  candidates, empty history).
+
+### Docs
+
+- README (the command, the command-name mapping, metrics), `gc-planning.md`
+  §12 and new §13, CHANGELOG (Added), CONTRIBUTING rule 4.
+
+## Part 26: Future-architecture design, and the Definition of Done (step 89) (2026-12-25)
+
+### Implemented
+
+- `docs/storage-future.md`: layer eviction and why nothing more is done,
+  rehydration fields and what is missing to fetch a layer back (the
+  distribution metadata is root-only: observed), a registry contract
+  (read-only, opt-in, never part of SAFE), storage providers (none until
+  eviction works), and the secondary-disk investigation, observed on this
+  host: the data root shares `/` (95 % used) while `/home` has room;
+  Docker supports moving the whole data root or bind-backed volumes, not
+  per-layer placement. No migration in Orca.
+- `docs/sprint-3-dod.md`: every item of the Sprint 3 Definition of Done
+  with its code and tests. All done, except: `scan`/`candidates`/`inspect`
+  mapped to existing commands, registry/storage-provider/secondary disk
+  design only, the Prometheus endpoint replaced by `orca metrics`; all by
+  the user's decisions.
+
+## Part 27: Milestone, Sprint 3 complete (step 90) (2026-12-25)
+
+Orca is a policy-gated, audited GC system: it plans from a reachability
+graph and policy, deletes only through Docker's API with the SAFE check
+right before each removal, writes a synced audit log, recovers from
+crashes, runs on a schedule when enabled, and reports metrics without any
+other tool. Ordinary GC never touches `overlay2`.
+
+### Checks
+
+- gofmt, `go mod tidy -diff`, `go vet ./...` (also `-tags integration`),
+  `go test -race ./...`: pass.
+- Integration suite on Docker 29.2.1: all 19 tests pass (161.4 s); no
+  `orca-it-*` container, volume or image left.
+
+### Before releasing
+
+- v0.4.0 has the image removal bug (FAILED although removed, Part 20),
+  fixed in v0.5.0 (prepared 2026-12-25, below).
+- The untracked `docs/claude-skill-proposal.md` still names
+  `gc-plan-<time>.json` (now `.yaml`).
+
+## Release preparation: v0.5.0 (2026-12-25)
+
+- Version **0.5.0**: new features and output changes since v0.4.0, a minor
+  bump under the releasing rule (before 1.0). It also carries the fix for
+  0.4.0's image removal bug.
+- CHANGELOG: `[Unreleased]` became `[0.5.0] - 2026-12-25` with a summary and
+  upgrade notes (the `--json` shape of `orca gc --execute/--interactive`,
+  YAML plan files, `orca recover` once after a crashed 0.4.0 run); the
+  compare links now start from v0.5.0.
+- Checks: gofmt, `go mod tidy -diff`, vet (also `-tags integration`, and for
+  linux/darwin × amd64/arm64), `go test -race ./...`, CGO-free builds of
+  the four release targets, the integration suite (19 tests, 161.4 s, no
+  `orca-it-*` left), a binary stamped as GoReleaser does (`orca 0.5.0`),
+  read-only `orca metrics` and `orca gc --dry-run` smoke tests.
+- Not run locally: shellcheck and the GoReleaser snapshot (neither is
+  installed); CI runs both, and `install.sh`, `.goreleaser.yaml`, the
+  workflows, `go.mod` and `go.sum` are unchanged since v0.4.0.
+- Tagging, committing and pushing are left to the maintainer.

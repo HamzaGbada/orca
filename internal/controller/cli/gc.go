@@ -19,7 +19,7 @@ import (
 func gcCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 	dryRun := fs.Bool("dry-run", false, "show the GC plan without changing anything (same as orca plan)")
 	interactive := fs.Bool("interactive", false, "ask about each candidate of the deletion set, then delete the ones you approve")
-	plan := fs.Bool("plan", false, "write the deletion set to a plan file (gc-plan-<time>.json) to review, then run with --execute")
+	plan := fs.Bool("plan", false, "write the deletion set to a plan file (gc-plan-<time>.yaml) to review, then run with --execute")
 	execute := fs.String("execute", "", "delete the deletion set of a plan `file` written by --plan, after you confirm")
 	details := fs.Bool("details", false, "list every candidate with its score and main reason (--dry-run, --plan)")
 	goal := goalFlags(fs)
@@ -73,15 +73,15 @@ func runGCPlan(ctx context.Context, e *env, details bool, goalOf func() (gc.Goal
 	return nil
 }
 
-// savePlan writes the plan to a new gc-plan-<time>.json in the current
+// savePlan writes the plan to a new gc-plan-<time>.yaml in the current
 // directory, never overwriting a file, and returns its name.
 func savePlan(p gc.Plan) (string, error) {
-	name := "gc-plan-" + p.GeneratedAt.Local().Format("2006-01-02-150405") + ".json"
+	name := "gc-plan-" + p.GeneratedAt.Local().Format("2006-01-02-150405") + ".yaml"
 	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return "", err
 	}
-	if err := p.WriteJSON(f); err != nil {
+	if err := p.WriteYAML(f); err != nil {
 		f.Close()
 		return "", err
 	}
@@ -121,20 +121,48 @@ func runExecute(ctx context.Context, e *env, path string) error {
 	fmt.Fprintf(w, "Plan %s, made %s on %s:\n", path, p.GeneratedAt.Local().Format("2006-01-02 15:04"), p.Daemon.Address)
 	writeDeletionList(w, p)
 	fmt.Fprintln(w, "Each resource is checked again right before its removal; what changed since the plan is skipped.")
-	phrase := "DELETE " + size(p.Selection.Recovered)
-	answer, err := ask(ctx, e, fmt.Sprintf("Type %q to delete them, anything else to cancel: ", phrase))
-	if err != nil {
+	if ok, err := confirm(ctx, e, p); !ok {
 		return err
-	}
-	if answer != phrase {
-		fmt.Fprintln(w, "Cancelled: nothing was deleted.")
-		return nil
 	}
 	return runDeletion(ctx, e, ex, p)
 }
 
+// confirm shows the warning: what the deletion set deletes, by type, and
+// what it frees. Then it asks for the typed phrase DELETE <size>, and
+// reports whether it was typed exactly (spaces around it aside).
+func confirm(ctx context.Context, e *env, p gc.Plan) (bool, error) {
+	w, s := e.stderr, p.Selection
+	in := make(map[string]bool, len(s.Candidates))
+	for _, id := range s.Candidates {
+		in[id] = true
+	}
+	n := map[gc.Type]int{}
+	for _, c := range p.Candidates {
+		if in[c.ID] {
+			n[c.Type]++
+		}
+	}
+	fmt.Fprint(w, "\nWARNING\n\nOrca will delete:\n\n")
+	for _, rt := range reportTypes {
+		if n[rt.t] > 0 {
+			fmt.Fprintf(w, "  %s\n", typeCount(rt.t, n[rt.t]))
+		}
+	}
+	phrase := "DELETE " + size(s.Recovered)
+	fmt.Fprintf(w, "\nEstimated reclaim:\n  %s\n\nType:\n\n    %s\n\n", atLeast(s.Recovered, s.RecoveredExact), phrase)
+	answer, err := ask(ctx, e, "to continue (anything else cancels): ")
+	if err != nil {
+		return false, err
+	}
+	if answer != phrase {
+		fmt.Fprintln(w, "Cancelled: nothing was deleted.")
+		return false, nil
+	}
+	return true, nil
+}
+
 // runInteractive asks about each candidate of the deletion set, then
-// deletes the approved ones in one run.
+// deletes the approved ones in one run, after the typed confirmation.
 func runInteractive(ctx context.Context, e *env, goalOf func() (gc.Goal, error)) error {
 	if !e.terminal {
 		return errors.New("--interactive asks before deleting, so it needs a terminal: nothing was deleted")
@@ -189,14 +217,8 @@ func interactive(ctx context.Context, e *env, p gc.Plan) error {
 		return nil
 	}
 	sub := p.Subset(approved)
-	fmt.Fprintln(w)
-	answer, err := ask(ctx, e, fmt.Sprintf("Delete the %d approved resources, freeing %s? [y/N] ", len(approved), atLeast(sub.Selection.Recovered, false)))
-	if err != nil {
+	if ok, err := confirm(ctx, e, sub); !ok {
 		return err
-	}
-	if !yes(answer) {
-		fmt.Fprintln(w, "Cancelled: nothing was deleted.")
-		return nil
 	}
 	ex, err := e.svc.NewExecutor(ctx, executor.Origin{Version: Version, Mode: "interactive"})
 	if err != nil {

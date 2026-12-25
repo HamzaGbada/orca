@@ -184,3 +184,56 @@ func TestDirLock(t *testing.T) {
 		t.Errorf("lock file: %v %v", st, err)
 	}
 }
+
+func TestDirReadWhileHeld(t *testing.T) {
+	d := Dir(t.TempDir())
+	j, err := d.Create("run.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close() // held while read
+	for _, r := range []string{"a", "b"} {
+		if err := j.Append(map[string]string{"r": r}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := os.OpenFile(j.Path(), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"r":"c"`); err != nil { // a record still being written
+		t.Fatal(err)
+	}
+	f.Close()
+	before, _ := os.ReadFile(j.Path())
+	records, err := d.Read("run.jsonl")
+	if err != nil || len(records) != 2 || string(records[1]) != `{"r":"b"}` {
+		t.Fatalf("records %q, err %v", records, err)
+	}
+	if after, _ := os.ReadFile(j.Path()); string(after) != string(before) {
+		t.Errorf("Read wrote to the journal: %q -> %q", before, after)
+	}
+	if _, err := d.Read("missing.jsonl"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing journal: %v", err)
+	}
+}
+
+func TestDirReplace(t *testing.T) {
+	d := Dir(filepath.Join(t.TempDir(), "history"))
+	for _, content := range []string{"first\n", "second\n"} {
+		if err := d.Replace("metrics.txt", []byte(content)); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(string(d), "metrics.txt"))
+		if err != nil || string(b) != content {
+			t.Fatalf("content %q, err %v, want %q", b, err, content)
+		}
+	}
+	st, err := os.Stat(filepath.Join(string(d), "metrics.txt"))
+	if err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v, err %v", st.Mode(), err)
+	}
+	if names, _ := d.Names(); !slices.Equal(names, []string{"metrics.txt"}) {
+		t.Errorf("files left %v: no temporary file may stay", names)
+	}
+}

@@ -2,6 +2,8 @@ package docker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -37,6 +39,7 @@ func (c *Client) RemoveImage(ctx context.Context, imageID string) error {
 	for _, ref := range slices.Concat(img.RepoTags, img.RepoDigests) {
 		repos[repository(ref)] = append(repos[repository(ref)], ref)
 	}
+	layers := chainIDs(img.RootFS.Layers)
 	names := sortedKeys(repos)
 	if len(names) > 1 {
 		// Untagging can't be undone: check first what would make Docker
@@ -47,12 +50,12 @@ func (c *Client) RemoveImage(ctx context.Context, imageID string) error {
 	}
 	for _, repo := range names[min(1, len(names)):] {
 		for _, ref := range repos[repo] {
-			if err := c.untag(ctx, imageID, ref); err != nil {
+			if err := c.untag(ctx, imageID, ref, layers); err != nil {
 				return err
 			}
 		}
 	}
-	return c.removeImage(ctx, imageID, imageID)
+	return c.removeImage(ctx, imageID, imageID, layers)
 }
 
 // imageRemovable reports why Docker would refuse to remove the image
@@ -83,7 +86,7 @@ func (c *Client) imageRemovable(ctx context.Context, imageID string) error {
 // untag removes one reference, only if it still names the image. A digest
 // reference can't move; a tag can, so the check comes right before the
 // call.
-func (c *Client) untag(ctx context.Context, imageID, ref string) error {
+func (c *Client) untag(ctx context.Context, imageID, ref string, layers map[string]bool) error {
 	now, err := c.api.ImageInspect(ctx, ref)
 	switch {
 	case cerrdefs.IsNotFound(err):
@@ -93,18 +96,19 @@ func (c *Client) untag(ctx context.Context, imageID, ref string) error {
 	case now.ID != imageID:
 		return fmt.Errorf("image %s: %s now names image %s; left alone", imageID, ref, now.ID)
 	}
-	return c.removeImage(ctx, imageID, ref)
+	return c.removeImage(ctx, imageID, ref, layers)
 }
 
 // removeImage makes one ImageRemove call, and checks that no image other
-// than imageID was deleted.
-func (c *Client) removeImage(ctx context.Context, imageID, ref string) error {
+// than imageID was deleted. Docker also lists the image's layers it
+// deleted, those no other image holds, by their layer store ID (layers).
+func (c *Client) removeImage(ctx context.Context, imageID, ref string, layers map[string]bool) error {
 	res, err := c.api.ImageRemove(ctx, ref, client.ImageRemoveOptions{Force: false, PruneChildren: false})
 	if err != nil {
 		return fmt.Errorf("remove image %s: %w", ref, removal(err))
 	}
 	for _, item := range res.Items {
-		if item.Deleted != "" && item.Deleted != imageID {
+		if item.Deleted != "" && item.Deleted != imageID && !layers[item.Deleted] {
 			return fmt.Errorf("remove image %s: Docker also deleted image %s", ref, item.Deleted)
 		}
 	}
@@ -122,6 +126,26 @@ func repository(ref string) string {
 		return ref[:i]
 	}
 	return ref
+}
+
+// chainIDs are the layer store IDs of an image's layers (the OCI ChainID):
+// the first layer's DiffID, then the SHA-256 of the previous ChainID, a
+// space and the layer's DiffID. The same computation as layers.ChainIDs,
+// which a driver can't import; TestChainIDsMatchTheLayersModule keeps them
+// equal.
+func chainIDs(diffIDs []string) map[string]bool {
+	ids := make(map[string]bool, len(diffIDs))
+	chain := ""
+	for i, d := range diffIDs {
+		if i == 0 {
+			chain = d
+		} else {
+			sum := sha256.Sum256([]byte(chain + " " + d))
+			chain = "sha256:" + hex.EncodeToString(sum[:])
+		}
+		ids[chain] = true
+	}
+	return ids
 }
 
 func sortedKeys(m map[string][]string) []string {

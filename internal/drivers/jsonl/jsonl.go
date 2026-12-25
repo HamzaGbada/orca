@@ -1,5 +1,7 @@
 // Package jsonl stores journals as JSON Lines files in a directory: one
-// file per journal, one record per line.
+// file per journal, one record per line. The same directory holds small
+// state files that are replaced whole (Replace), such as orca daemon's
+// metrics.
 package jsonl
 
 import (
@@ -74,6 +76,48 @@ func (d Dir) Open(name string) (journal.Journal, [][]byte, error) {
 		return nil, nil, fmt.Errorf("%s: %w", f.Name(), err)
 	}
 	return file{f}, records, nil
+}
+
+func (d Dir) Read(name string) ([][]byte, error) {
+	b, err := os.ReadFile(filepath.Join(string(d), name))
+	if err != nil {
+		return nil, err
+	}
+	lines := bytes.Split(b, []byte("\n"))
+	var records [][]byte
+	for _, l := range lines[:len(lines)-1] { // the last one has no newline yet
+		if json.Valid(l) {
+			records = append(records, l)
+		}
+	}
+	return records, nil
+}
+
+// Replace writes the file name whole (mode 0600), atomically: a reader
+// sees the old content or the new one, never a part. It writes a
+// temporary file in the directory, then renames it over name.
+func (d Dir) Replace(name string, data []byte) error {
+	if err := os.MkdirAll(string(d), 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(string(d), "."+name+".*")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), filepath.Join(string(d), name))
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
 }
 
 // Lock holds the file name (created empty if missing) with an flock.

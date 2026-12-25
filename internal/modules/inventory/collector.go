@@ -229,6 +229,7 @@ func (c *Collector) images(ctx context.Context, raw []engine.Image, containers [
 		sets = append(sets, set)
 	}
 	idx := layers.BuildIndex(sets)
+	idx.NoteRehydration(raw)
 
 	out := make([]Image, 0, len(raw))
 	for _, img := range discovery.ClassifyImages(raw, containers) {

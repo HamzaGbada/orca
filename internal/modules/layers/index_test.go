@@ -102,3 +102,27 @@ func TestBuildIndexSameImageListedTwice(t *testing.T) {
 		t.Errorf("refcount = %d, want 1", got)
 	}
 }
+
+func TestNoteRehydration(t *testing.T) {
+	idx := BuildIndex([]engine.ImageLayers{
+		{ImageID: "pulled", DiffIDs: []string{"sha256:base", "sha256:top"}},
+		{ImageID: "built", DiffIDs: []string{"sha256:base", "sha256:mine"}},
+	})
+	idx.NoteRehydration([]engine.Image{
+		{ID: "pulled", RepoDigests: []string{"registry.example.com/project/image@sha256:aaa", "docker.io/library/image@sha256:bbb"}},
+		{ID: "built", RepoTags: []string{"mine:1"}},
+	})
+	chain := idx.ImageLayers["built"]
+	base, mine := idx.Layers[chain[0]], idx.Layers[chain[1]]
+	top := idx.Layers[idx.ImageLayers["pulled"][1]]
+	want := Rehydration{Repository: "docker.io/library/image", Possible: true}
+	if base.Rehydration != want || top.Rehydration != want {
+		t.Errorf("pulled layers: %+v %+v, want %+v (first repository, sorted)", base.Rehydration, top.Rehydration, want)
+	}
+	if mine.Rehydration != (Rehydration{}) {
+		t.Errorf("a layer only a locally built image holds: %+v", mine.Rehydration)
+	}
+	if base.Rehydration.RegistryAvailable != nil {
+		t.Error("registry availability is never checked")
+	}
+}

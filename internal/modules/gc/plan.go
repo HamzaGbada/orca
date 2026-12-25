@@ -1,11 +1,14 @@
 package gc
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // FormatVersion identifies the plan file format. A breaking change to the
@@ -168,7 +171,38 @@ func (p Plan) WriteJSON(w io.Writer) error {
 	return enc.Encode(p)
 }
 
-// ReadPlan reads a plan written by WriteJSON, refusing unknown formats.
+// WriteYAML writes the plan as YAML, for people to review: the fields,
+// names and order of WriteJSON.
+func (p Plan) WriteYAML(w io.Writer) error {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil { // JSON is YAML
+		return err
+	}
+	blockStyle(&doc)
+	enc := yaml.NewEncoder(w)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return err
+	}
+	return enc.Close()
+}
+
+// blockStyle drops the flow style and quotes of parsed JSON; the encoder
+// still quotes a string that would read as something else ("true", a
+// date).
+func blockStyle(n *yaml.Node) {
+	n.Style = 0
+	for _, c := range n.Content {
+		blockStyle(c)
+	}
+}
+
+// ReadPlan reads a plan written by WriteYAML or WriteJSON, refusing unknown
+// formats.
 func ReadPlan(r io.Reader) (Plan, error) {
 	var head struct {
 		Format string `json:"format"`
@@ -176,6 +210,11 @@ func ReadPlan(r io.Reader) (Plan, error) {
 	raw, err := io.ReadAll(r)
 	if err != nil {
 		return Plan{}, err
+	}
+	if t := bytes.TrimSpace(raw); len(t) > 0 && t[0] != '{' {
+		if raw, err = yamlToJSON(raw); err != nil {
+			return Plan{}, fmt.Errorf("not an Orca plan: %w", err)
+		}
 	}
 	if err := json.Unmarshal(raw, &head); err != nil {
 		return Plan{}, fmt.Errorf("not an Orca plan: %w", err)
@@ -191,6 +230,16 @@ func ReadPlan(r io.Reader) (Plan, error) {
 		return Plan{}, fmt.Errorf("invalid plan: %w", err)
 	}
 	return p, nil
+}
+
+// yamlToJSON converts a YAML document to JSON, so that a YAML plan is read
+// exactly like a JSON one.
+func yamlToJSON(raw []byte) ([]byte, error) {
+	var v any
+	if err := yaml.Unmarshal(raw, &v); err != nil {
+		return nil, err
+	}
+	return json.Marshal(v)
 }
 
 // Counts returns the number of candidates and their reclaimable bytes per

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/cli/cli/connhelper"
 	"github.com/moby/moby/client"
 
@@ -194,4 +195,20 @@ func (c *Client) ImagesSize(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("image disk usage: %w", err)
 	}
 	return res.Images.TotalSize, nil
+}
+
+// notFound marks Docker "no such object" errors with engine.ErrNotFound.
+func notFound(err error) error {
+	if cerrdefs.IsNotFound(err) {
+		return fmt.Errorf("%w: %v", engine.ErrNotFound, err)
+	}
+	return err
+}
+
+// parseTime parses an RFC 3339 timestamp. Docker reports "never" as
+// "0001-01-01T00:00:00Z", which parses to the zero time; malformed values
+// are also left zero.
+func parseTime(s string) time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, s)
+	return t
 }

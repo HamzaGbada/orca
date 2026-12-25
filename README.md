@@ -60,10 +60,13 @@ orca <command> [flags]
   graph       Dependency graph: interactive HTML page (default), JSON or DOT
                                          [--format html|json|dot] [-o <file>] [--open]
   plan        GC plan: what could be reclaimed, what is protected, and why [--details]
-  plan diff   Compare two saved plans          <old.json> <new.json>
+  plan diff   Compare two saved plans          <old-plan> <new-plan>
   gc          Garbage collection: --dry-run (same as plan), --plan (write a plan file),
                                          --execute <plan> or --interactive (delete, after you confirm)
   explain     Why a resource is or is not a candidate   <resource> [--why-not]
+  metrics     The orca_* metrics: storage, reclaimable, candidates, protected, GC runs
+  recover     After a crash mid-run: reconcile its audit log with Docker (deletes nothing)
+  daemon      Run GC on a schedule (scheduler: in the config, off by default)
   version     Print the Orca version
 
 Common flags: --host <host>     daemon URL (unix://, tcp://, ssh://) or a name from the
@@ -80,11 +83,13 @@ orca plan                               # what could be reclaimed, by class, wit
 orca plan --details                     # every candidate, its score and main reason
 orca explain postgres:16 --why-not      # why is this image (not) a candidate?
 orca plan --json > plan.json            # save a plan; compare later with orca plan diff
-orca gc --plan                          # write the deletion set to gc-plan-<time>.json to review
-orca gc --execute gc-plan-<time>.json   # delete it, after you type DELETE <size>
-orca gc --interactive                   # Delete? [y/N] for each candidate, then delete the approved ones
+orca gc --plan                          # write the deletion set to gc-plan-<time>.yaml to review
+orca gc --execute gc-plan-<time>.yaml   # delete it, after you type DELETE <size>
+orca gc --interactive                   # Delete? [y/N] for each candidate, then DELETE <size> for the approved ones
 orca recover                            # after a crash mid-run: reconcile its log with Docker (deletes nothing)
 orca daemon                             # GC on a schedule (scheduler: in the config, off by default), safety level 1: SAFE only
+orca metrics                            # orca_storage_bytes, orca_reclaimable_bytes{class="safe"}, ...: one "name value" per line
+orca metrics --json | jq .storage_bytes # the same for scripts; orca daemon also rewrites <history dir>/metrics.txt each cycle
 orca report                             # what Docker uses and what could be reclaimed
 orca report --summary                   # the short version
 orca volumes --sort size                # every volume, largest first: kind, safety state, reason
@@ -104,6 +109,17 @@ sudo orca report --config ~/.config/orca/config.yaml   # also sizes logs and vol
 Without root, Orca still reports everything the Docker API exposes. Log sizes,
 volume inode counts and the on-disk `overlay2` measurement need read access to
 `/var/lib/docker`; they are reported as "not measured" with a warning on stderr.
+
+The guide's command names map to these: *scan* is `orca report` (or
+`orca inventory` for everything as JSON), *candidates* is
+`orca plan --details`, *inspect* is `orca explain <resource>`.
+
+Metrics need nothing installed and no server: `orca metrics` computes them
+when run, and a running `orca daemon` keeps them in `metrics.txt` next to
+its audit logs, replaced whole after each cycle. The text is the Prometheus
+exposition format, so a node exporter's textfile collector or any script can
+read the file if you already have such tools; Orca itself never listens on a
+port ([gc-planning.md §13](docs/gc-planning.md#13-metrics)).
 
 ## Configuration
 
@@ -171,10 +187,12 @@ resource per call, never forced, and only from `orca gc --interactive` or
 `orca daemon` once `scheduler.enabled: true` is set, and then only what its
 safety level allows (by default SAFE resources only, never PROTECTED or
 EXTERNAL ones), stopping at the first failure. Right before
-each removal Orca looks at Docker again and skips what changed since the
-plan (now in use, recreated, protected, or no longer allowed by your current
-configuration); it removes only stopped containers, and verifies each
-removal. A plan file made on another Docker daemon is refused. Every deleting
+each removal Orca looks at Docker again and deletes only what is still SAFE,
+in the exact sense of the [developer guide](docs/gc-planning.md#11-executing-a-plan):
+not a GC root nor reachable from one, nothing referencing it, allowed by your
+current configuration, a type Orca deletes, unchanged since the plan; the
+rest is skipped, with the failing rule named. It removes only stopped
+containers, and verifies each removal. A plan file made on another Docker daemon is refused. Every deleting
 run writes an audit log (`gc-run-<time>.jsonl`, each line synced to disk as
 it happens, so a crash leaves an exact trace), and nothing is deleted if it
 can't be written. After a crash, nothing more is deleted until
@@ -195,6 +213,8 @@ the removal calls (`tests/architecture_test.go`,
 - [`docs/volumes.md`](docs/volumes.md): the volume safety model
 - [`docs/resource-graph.md`](docs/resource-graph.md): the dependency graph and its interactive view
 - [`docs/remote.md`](docs/remote.md): inspecting remote Docker hosts (SSH, TLS)
+- [`docs/sprint-3-dod.md`](docs/sprint-3-dod.md): the Sprint 3 Definition of Done, item by item, with its evidence
+- [`docs/storage-future.md`](docs/storage-future.md): design notes for Sprint 5 (layer eviction, rehydration, registries, a secondary disk)
 - [`docs/history/`](docs/history/): what each sprint implemented
 - [`docs/adr/`](docs/adr/): architecture decisions
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): development workflow and rules

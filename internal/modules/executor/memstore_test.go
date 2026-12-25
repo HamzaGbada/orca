@@ -93,6 +93,13 @@ func (m *memStore) Open(name string) (journal.Journal, [][]byte, error) {
 	return &memJournal{m, name}, slices.Clone(m.logs[name]), nil
 }
 
+func (m *memStore) Read(name string) ([][]byte, error) {
+	if err := m.openErr[name]; err != nil {
+		return nil, err
+	}
+	return slices.Clone(m.logs[name]), nil
+}
+
 type memJournal struct {
 	m    *memStore
 	name string

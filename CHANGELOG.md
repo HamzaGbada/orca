@@ -7,6 +7,17 @@ change CLI output and JSON fields.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-25
+
+Execution you can trust and run unattended (the rest of Sprint 3): the SAFE
+check right before every removal, retries, an error policy, crash recovery
+(`orca recover`), scheduled GC (`orca daemon`, off until enabled), a GC
+report, and `orca metrics`, with no server or other tool to install. Also
+fixes 0.4.0 reporting pulled images as FAILED although they were removed.
+Upgrading: `orca gc --execute/--interactive --json` has a new shape, plan
+files are YAML (JSON ones still work), and a crashed 0.4.0 run needs
+`orca recover` once (see Changed).
+
 ### Added
 
 - **GC report** after `orca gc --execute` and `--interactive`: the data
@@ -48,11 +59,33 @@ change CLI output and JSON fields.
   only, 1 (default) deletes SAFE candidates, 2 also REVIEW candidates the
   deletion policy allows; never PROTECTED or EXTERNAL. Levels 3 and 4 are
   refused until defined. Recorded as `safety_level` in the audit log.
+- **The SAFE check**: the definition of SAFE (not a GC root, not reachable
+  from one, no active references, policy permits deletion, type supports
+  safe deletion, pre-delete validation succeeds) is checked in code right
+  before every removal attempt, by every deleting path (`orca gc`,
+  `orca daemon`); the removal can't be called without a passing check.
+  Build cache now in use by a build is skipped too.
 - One deleting run at a time: every deleting run holds `gc.lock` in the
   history directory; another one is refused.
 - A deleting run holds an exclusive lock (`flock`) on its audit log, which
   tells a crashed run from one still running; the run record lists its
   operations (`order`).
+- **`orca metrics`**: Orca's metrics, `orca_storage_bytes`,
+  `orca_storage_usage_ratio` (local daemon), `orca_reclaimable_bytes` and
+  `orca_candidates_total` by class, `orca_protected_objects`,
+  `orca_gc_runs_total` by outcome, `orca_gc_reclaimed_bytes` and
+  `orca_gc_failed_operations`, from a fresh look at Docker and the audit
+  logs. One `name value` line each (the Prometheus text format); `--json`
+  for scripts. No server, no port, nothing to install: this replaces the
+  `/metrics` endpoint the developer guide plans.
+- `orca daemon` keeps the same metrics in `metrics.txt` in the history
+  directory, replaced atomically after each cycle (logged at start as
+  `metrics_file`).
+- Every layer in `orca layers --json` and `orca inventory` carries
+  `Rehydration`: the repository an image holding it was pulled from (if
+  any), whether a pull could bring it back (`possible`), and
+  `registry_available` (always `null`: Orca makes no network calls).
+  Metadata only.
 
 ### Changed
 
@@ -65,9 +98,46 @@ change CLI output and JSON fields.
   audit log is unfinished: "an earlier run did not finish (<log>): run orca
   recover first". (If a crashed run is left by orca 0.4.0, run
   `orca recover` once.)
+- The reason of an operation skipped right before its removal names the
+  SAFE rule it fails, e.g. `not SAFE (not a GC root): now running: orca
+  removes only stopped containers` or `not SAFE (pre-delete validation
+  succeeds): changed since the plan: ...` (was without the prefix).
+- `orca gc --plan` writes the plan file as YAML, `gc-plan-<time>.yaml`, as
+  the developer guide specifies: the same fields, names and order as the
+  JSON plan, easier to review (and to comment). `orca gc --execute` and
+  `orca plan diff` read YAML and JSON, so plan files from 0.4.0 still work;
+  `--json` output is unchanged.
+- Before deleting, `orca gc --execute` and `--interactive` show a
+  warning: what will be deleted, counted by type, and the estimated
+  reclaim, then ask you to type `DELETE <size>`. `--interactive`'s last
+  question was `[y/N]`: it now needs the typed phrase too, with the size
+  the approved candidates free.
 - A removal that fails transiently is no longer FAILED at once: it is
   retried (see Retries). `--set gc.retry.attempts=1` keeps v0.4.0's
   behaviour.
+- For contributors: the Docker driver has one file per resource type, as
+  the developer guide lays out, with every removal still in `remove.go`; a
+  new architecture test keeps `os/exec`, `net` and `net/http` inside
+  `internal/drivers/`. Tests get an in-memory Docker,
+  `internal/drivers/docker/dockertest`, checked against real Docker by a
+  shared contract. No behaviour change.
+- For contributors: the executor is tested on the in-memory Docker (image,
+  container and volume deletion, shared layers, protected images, running
+  containers, races, failures, an unavailable daemon, partial failure), and
+  the whole CLI cycle (report, dry run, plan file, review, confirmation
+  typed on a terminal, execution, report) runs end to end on it and, in
+  the integration tests, on real Docker. The layer eviction contract
+  (`internal/extensions/evictor`) exists, answering `NOT_IMPLEMENTED`;
+  nothing uses it ([storage-future.md](docs/storage-future.md)).
+
+### Fixed
+
+- Removing an image whose layers no other image holds (typically a pulled
+  image) was reported as FAILED, "Docker also deleted image sha256:...",
+  although the image was removed: Docker lists the layers it deletes along
+  with the image, and orca took them for other images. They are now
+  recognized by their layer store ID; Docker reporting any other image
+  deleted is still an error. Present in 0.4.0.
 
 ## [0.4.0] - 2026-12-23
 
@@ -263,7 +333,8 @@ delete, modify or write anything in Docker-managed storage.
 - Prebuilt binaries for Linux and macOS (amd64, arm64), a verified
   `install.sh`, SHA-256 checksums and Sigstore signatures.
 
-[Unreleased]: https://github.com/HamzaGbada/orca/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/HamzaGbada/orca/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/HamzaGbada/orca/releases/tag/v0.5.0
 [0.4.0]: https://github.com/HamzaGbada/orca/releases/tag/v0.4.0
 [0.3.0]: https://github.com/HamzaGbada/orca/releases/tag/v0.3.0
 [0.2.1]: https://github.com/HamzaGbada/orca/releases/tag/v0.2.1

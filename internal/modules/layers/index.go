@@ -2,6 +2,7 @@ package layers
 
 import (
 	"sort"
+	"strings"
 
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
 )
@@ -21,6 +22,24 @@ type Layer struct {
 	Images []string
 	// Size is the layer's size in bytes; -1 when unknown (see InferSizes).
 	Size int64
+	// Rehydration says whether the layer could be fetched again after
+	// being evicted (ORCA-S3-027). Metadata only: Orca never evicts or
+	// rehydrates a layer yet.
+	Rehydration Rehydration
+}
+
+// Rehydration is what is known about fetching a layer again from a
+// registry.
+type Rehydration struct {
+	// Repository is where an image holding the layer was pulled from
+	// (its repository digest, without the digest), sorted first; empty
+	// when every image holding it was built or loaded locally.
+	Repository string `json:"repository,omitempty"`
+	// RegistryAvailable is whether that registry still serves the layer;
+	// nil until checked, and Orca makes no network calls yet.
+	RegistryAvailable *bool `json:"registry_available"`
+	// Possible is whether a registry is known to have held the layer.
+	Possible bool `json:"possible"`
 }
 
 // RefCount is the number of image records that include the layer.
@@ -70,6 +89,31 @@ func BuildIndex(sets []engine.ImageLayers) Index {
 		sort.Strings(l.Images)
 	}
 	return idx
+}
+
+// NoteRehydration fills each layer's Rehydration from the images holding
+// it: a layer of an image pulled from a registry (one with a repository
+// digest) could be pulled again.
+func (idx Index) NoteRehydration(images []engine.Image) {
+	repos := make(map[string][]string, len(images))
+	for _, img := range images {
+		for _, d := range img.RepoDigests {
+			if repo, _, ok := strings.Cut(d, "@"); ok {
+				repos[img.ID] = append(repos[img.ID], repo)
+			}
+		}
+	}
+	for _, l := range idx.Layers {
+		var all []string
+		for _, id := range l.Images {
+			all = append(all, repos[id]...)
+		}
+		sort.Strings(all)
+		l.Rehydration = Rehydration{}
+		if len(all) > 0 {
+			l.Rehydration = Rehydration{Repository: all[0], Possible: true}
+		}
+	}
 }
 
 func appendUnique(ss []string, s string) []string {

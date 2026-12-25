@@ -229,3 +229,56 @@ func TestSafetyStaysWithinBounds(t *testing.T) {
 		t.Errorf("extreme weights: reclaim %.1f, safety %.1f, score %.1f; want 0, 0, 0", c.ReclaimScore, c.SafetyScore, c.Score)
 	}
 }
+
+func TestPlanYAML(t *testing.T) {
+	a := analyze(t, recheckBase().build(), recheckPolicy())
+	a.Select(Goal{All: true})
+	p := a.Plan
+	// Strings YAML would read as something else, or must quote.
+	p.Candidates[0].Reasons = []string{"true", "123", "null", "2026-01-02", "a: b", "- x", "#c", "two\nlines", ""}
+	p.Candidates[0].Name = "on"
+	var y bytes.Buffer
+	if err := p.WriteYAML(&y); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(y.String(), "format: orca.plan/v1\ngenerated_at: ") || strings.Contains(y.String(), "{") ||
+		!strings.Contains(y.String(), "\ndaemon:\n  id: daemon-1\n") {
+		t.Fatalf("not a block YAML plan:\n%.400s", y.String())
+	}
+	var j bytes.Buffer
+	if err := p.WriteJSON(&j); err != nil {
+		t.Fatal(err)
+	}
+	fromYAML, err := ReadPlan(bytes.NewReader(y.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromJSON, err := ReadPlan(bytes.NewReader(j.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a1, a2 bytes.Buffer
+	_ = fromYAML.WriteJSON(&a1)
+	_ = fromJSON.WriteJSON(&a2)
+	if a1.String() != a2.String() || a2.String() != j.String() {
+		t.Errorf("YAML and JSON read back differently:\n%s\n---\n%s", a1.String(), a2.String())
+	}
+
+	// A person may add comments while reviewing it.
+	commented := "# reviewed\n" + strings.Replace(y.String(), "\ncandidates:\n", "\ncandidates: # all of them\n", 1)
+	if q, err := ReadPlan(strings.NewReader(commented)); err != nil || len(q.Candidates) != len(p.Candidates) {
+		t.Errorf("commented plan: %v", err)
+	}
+
+	for bad, want := range map[string]string{
+		"format: orca.plan/v9\n":            "unsupported plan format",
+		"format: something\n":               "not an Orca plan",
+		"- a list\n":                        "not an Orca plan",
+		"format: [unclosed\n":               "not an Orca plan",
+		"format: orca.plan/v1\nformat: x\n": "not an Orca plan", // duplicate key
+	} {
+		if _, err := ReadPlan(strings.NewReader(bad)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("ReadPlan(%q) = %v, want %q", bad, err, want)
+		}
+	}
+}

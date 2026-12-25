@@ -99,7 +99,7 @@ overlay2/<cache-id>/
 **Observed:** `redis:7-alpine` has 7 DiffIDs, one `UpperDir` and 6 `LowerDir`
 entries. Orca reverses `LowerDir` and appends `UpperDir` to get one directory per
 layer, bottom first. It refuses the mapping when the counts don't match
-(`internal/drivers/docker/resources.go`).
+(`internal/drivers/docker/images.go`).
 
 **Caveat: the lower directories are the physical stack, not always the
 layerdb cache-ids (Source + Observed).** When BuildKit builds a layer, it creates
@@ -144,6 +144,16 @@ Rule #5).
 Reference counts include intermediate images. An untagged parent image and its
 child share all the parent's layers. **Observed:** the most-shared layer is used
 by 25 image records, most of them intermediate build steps.
+
+Each layer also says where it could be fetched back from
+(`Layer.Rehydration`, in `orca layers --json` and `orca inventory`):
+`repository` is a repository an image holding the layer was pulled from
+(from its repository digest), `possible` is true when there is one, and
+`registry_available` stays `null`, since Orca makes no network calls. A
+layer only local builds hold has no repository: deleting it can't be undone
+by a pull. This is metadata only, for the Sprint 5 research in
+[storage-future.md](storage-future.md); ordinary GC never removes a single
+layer.
 
 ## 5. Tagged, dangling and intermediate images
 

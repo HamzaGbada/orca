@@ -38,5 +38,7 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 		}
 		sets = append(sets, set)
 	}
-	return Snapshot{Images: images, Index: BuildIndex(sets)}, nil
+	idx := BuildIndex(sets)
+	idx.NoteRehydration(images)
+	return Snapshot{Images: images, Index: idx}, nil
 }

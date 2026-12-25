@@ -77,8 +77,20 @@ type fakePlanner struct {
 	before  func(n int)
 }
 
-type fakeChecker map[string]string // candidate ID, or "daemon" -> why not
+// fakeChecker: candidate ID, or "daemon" -> why not; "unsafe:" + ID -> why
+// it is a GC root; "refs:" + ID -> the candidate referencing it until the
+// run removes that one.
+type fakeChecker map[string]string
 
+func (c fakeChecker) Safe(id string, removed func(string) bool) *gc.Unsafe {
+	if why := c["unsafe:"+id]; why != "" {
+		return &gc.Unsafe{Clause: gc.NotRoot, Why: why}
+	}
+	if dep := c["refs:"+id]; dep != "" && !removed(dep) {
+		return &gc.Unsafe{Clause: gc.NoActiveRefs, Why: dep + " uses it"}
+	}
+	return nil
+}
 func (c fakeChecker) Recheck(cand gc.Candidate) string  { return c[cand.ID] }
 func (c fakeChecker) RecheckDaemon(gc.DaemonRef) string { return c["daemon"] }
 
@@ -570,7 +582,7 @@ func TestRunReplansWhenDockerChanges(t *testing.T) {
 		t.Errorf("statuses: %s", got)
 	}
 	img := ops[2]
-	if !img.Race || img.Reason != "changed since the plan: no longer a candidate: kept by running container web" || img.Snapshot == nil {
+	if !img.Race || img.Reason != "not SAFE (pre-delete validation succeeds): changed since the plan: no longer a candidate: kept by running container web" || img.Snapshot == nil {
 		t.Errorf("image: %+v", img)
 	}
 	if p.plans != 2 || slices.Contains(d.calls, "rmi img") {
@@ -780,7 +792,7 @@ func TestRunSkipsWhatThePlanNoLongerCovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	vol := ops[3]
-	if vol.Status != Skipped || !vol.Race || vol.Reason != "changed since the plan: now PROTECTED: labelled orca.gc.protected" ||
+	if vol.Status != Skipped || !vol.Race || vol.Reason != "not SAFE (pre-delete validation succeeds): changed since the plan: now PROTECTED: labelled orca.gc.protected" ||
 		vol.Snapshot == nil || slices.Contains(d.calls, "volume-rm vol") {
 		t.Errorf("volume: %+v, calls %v", vol, d.calls)
 	}
@@ -843,7 +855,7 @@ func TestRunRemovesOnlyStoppedContainers(t *testing.T) {
 		}
 		if !removed {
 			op := ops[1]
-			if op.Status != Skipped || !op.Race || op.Reason != "now "+state+": orca removes only stopped containers" {
+			if op.Status != Skipped || !op.Race || op.Reason != "not SAFE (not a GC root): now "+state+": orca removes only stopped containers" {
 				t.Errorf("%s container: %+v", state, op)
 			}
 			if ops[2].Status != Skipped {

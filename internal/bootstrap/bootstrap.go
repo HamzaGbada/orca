@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -15,6 +16,8 @@ import (
 	"github.com/HamzaGbada/orca/internal/drivers/docker"
 	"github.com/HamzaGbada/orca/internal/drivers/filesystem"
 	"github.com/HamzaGbada/orca/internal/drivers/jsonl"
+	"github.com/HamzaGbada/orca/internal/extensions/engine"
+	"github.com/HamzaGbada/orca/internal/extensions/remover"
 	"github.com/HamzaGbada/orca/internal/modules/discovery"
 	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
@@ -40,6 +43,20 @@ func Connect(ctx context.Context, opts cli.Options) (*cli.Services, error) {
 	if err != nil {
 		return nil, err
 	}
+	return Wire(cfg, dc), nil
+}
+
+// Docker is what the services need from a daemon: reading it, and, for the
+// executor only, removing from it. docker.Client is one; the in-memory
+// Docker of the tests (dockertest) is another.
+type Docker interface {
+	engine.Engine
+	remover.Remover
+}
+
+// Wire builds the services on a connected daemon, with the configuration
+// cfg. Connect uses it on the Docker daemon; tests on the in-memory one.
+func Wire(cfg config.Config, dc Docker) *cli.Services {
 	fs := filesystem.Measurer{}
 	collector := inventory.NewCollector(dc, fs, filesystem.LayerDB{}, inventory.Options{
 		Disk:          cfg.Disk,
@@ -70,12 +87,18 @@ func Connect(ctx context.Context, opts cli.Options) (*cli.Services, error) {
 			return executor.New(dc, executor.NewInspector(dc), dc, executor.NewPlanner(collector, cfg.GC), disk,
 				history(cfg), o, cfg.Failures), nil
 		},
+		History:      func() (executor.History, error) { return executor.ReadHistory(history(cfg)) },
+		WriteMetrics: func(text []byte) error { return history(cfg).Replace(metricsFile, text) },
+		MetricsFile:  filepath.Join(string(history(cfg)), metricsFile),
 		// No Remover: recovery never deletes.
 		Recover: func(ctx context.Context, version string) ([]executor.Recovery, error) {
 			return executor.Recover(ctx, history(cfg), executor.NewInspector(dc), version, time.Now)
 		},
-	}, nil
+	}
 }
+
+// metricsFile is the metrics file orca daemon keeps next to the audit logs.
+const metricsFile = "metrics.txt"
 
 // history is where the audit logs are kept.
 func history(cfg config.Config) jsonl.Dir {

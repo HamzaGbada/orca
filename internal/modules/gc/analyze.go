@@ -27,7 +27,11 @@ type Analysis struct {
 	mark   mark
 	cands  map[string]*Candidate
 	sizer  *sizer
+	inv    inventory.Inventory
 }
+
+// Inventory is the look at Docker the analysis planned.
+func (a *Analysis) Inventory() inventory.Inventory { return a.inv }
 
 // Analyze computes the GC plan of an inventory under a policy. It is
 // deterministic: the same inventory and policy always give the same plan.
@@ -41,7 +45,7 @@ func Analyze(inv inventory.Inventory, p Policy) (*Analysis, error) {
 		return nil, err
 	}
 	ix := buildIndex(inv, g)
-	a := &Analysis{ix: ix, policy: p, cands: map[string]*Candidate{}}
+	a := &Analysis{ix: ix, policy: p, cands: map[string]*Candidate{}, inv: inv}
 	a.roots = seedRoots(ix, p)
 	a.mark = markReachable(ix, a.roots)
 	a.sizer = newSizer(ix)

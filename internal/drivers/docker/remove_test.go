@@ -16,6 +16,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
+	"github.com/HamzaGbada/orca/internal/modules/layers"
 )
 
 func TestRepository(t *testing.T) {
@@ -150,5 +151,22 @@ func TestRemovalErrorsFromTheClient(t *testing.T) {
 		if !client.IsErrConnectionFailed(err) || errors.Is(removal(err), engine.ErrTransient) {
 			t.Errorf("permission denied: %v: must be a permanent connection failure", err)
 		}
+	}
+}
+
+func TestChainIDsMatchTheLayersModule(t *testing.T) {
+	diffIDs := []string{"sha256:" + strings.Repeat("a", 64), "sha256:" + strings.Repeat("b", 64), "sha256:" + strings.Repeat("c", 64)}
+	want := layers.ChainIDs(diffIDs)
+	got := chainIDs(diffIDs)
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for _, id := range want {
+		if !got[id] {
+			t.Errorf("chain ID %s missing from %v", id, got)
+		}
+	}
+	if len(chainIDs(nil)) != 0 {
+		t.Error("an image without layers has chain IDs")
 	}
 }

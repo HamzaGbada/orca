@@ -29,10 +29,13 @@ type Inspector interface {
 	Inspect(ctx context.Context, t gc.Type, dockerID string) (Snapshot, error)
 }
 
-// Checker decides whether a candidate of the plan being executed may still
-// be removed: "" if so, else why not (gc.Analysis.Recheck); and whether the
-// plan was made on the daemon it looked at (gc.Analysis.RecheckDaemon).
+// Checker is a fresh look at Docker. It decides whether a resource clears
+// the SAFE definition, but for pre-delete validation (gc.Analysis.Safe);
+// whether a candidate of the plan being executed may still be removed: ""
+// if so, else why not (gc.Analysis.Recheck); and whether the plan was made
+// on the daemon it looked at (gc.Analysis.RecheckDaemon).
 type Checker interface {
+	Safe(id string, removed func(id string) bool) *gc.Unsafe
 	Recheck(c gc.Candidate) string
 	RecheckDaemon(d gc.DaemonRef) string
 }
@@ -113,6 +116,8 @@ type Executor struct {
 	report Report
 	// stopped is why the run stopped after a failure (Abort), "" if not.
 	stopped string
+	// byResource is the run's operations by candidate ID.
+	byResource map[string]*Operation
 
 	// The current fresh look at Docker, and the window of events already
 	// known not to change it: everything up to since, on the daemon's
@@ -260,8 +265,10 @@ func (e *Executor) Run(ctx context.Context, p gc.Plan) ([]Operation, error) {
 
 	started, before := e.now(), e.usage(ctx)
 	byID := make(map[string]*Operation, len(ops))
+	e.byResource = make(map[string]*Operation, len(ops))
 	for _, op := range ops {
 		byID[op.ID] = op
+		e.byResource[op.ResourceID] = op
 		e.run(ctx, op, cands[op.ResourceID], byID)
 		e.writeOperation(op, cands[op.ResourceID])
 		if op.Status == Failed && e.policy.OnError == Abort { // after it, nothing else can fail
@@ -310,7 +317,8 @@ func (e *Executor) run(ctx context.Context, op *Operation, c gc.Candidate, byID 
 	var before int64
 	var measured bool
 	for attempt := 1; ; attempt++ {
-		if !e.validate(ctx, op, c, attempt, before, measured) {
+		ok, valid := e.validate(ctx, op, c, attempt, before, measured)
+		if !valid {
 			return
 		}
 		e.writeStart(op, attempt) // the trace of the call, before it is made
@@ -330,7 +338,7 @@ func (e *Executor) run(ctx context.Context, op *Operation, c gc.Candidate, byID 
 		}
 		op.Attempts = attempt
 		op.to(Executing, e.now())
-		reported, err := e.remove(exec, op)
+		reported, err := e.remove(exec, op, ok)
 		switch {
 		case err == nil:
 			e.verify(exec, op, reported, before, measured)
@@ -382,53 +390,50 @@ func (e *Executor) run(ctx context.Context, op *Operation, c gc.Candidate, byID 
 }
 
 // validate checks, right before an attempt, that the operation may still
-// remove its resource: Docker as it is now, then the resource. It returns
+// remove its resource: Docker as it is now, then the resource, then the
+// SAFE definition (safe). It returns the proof the removal call needs, and
 // false once the operation has ended (skipped, failed, aborted, or found
 // gone after a failed attempt).
-func (e *Executor) validate(ctx context.Context, op *Operation, c gc.Candidate, attempt int, before int64, measured bool) bool {
+func (e *Executor) validate(ctx context.Context, op *Operation, c gc.Candidate, attempt int, before int64, measured bool) (cleared, bool) {
 	err := e.current(ctx)
 	switch {
 	case errors.Is(err, errKeptChanging):
 		op.Race, op.Reason = true, err.Error()
 		op.to(Skipped, e.now())
-		return false
+		return cleared{}, false
 	case err != nil:
 		op.Error = "validation: " + err.Error()
 		op.to(Failed, e.now())
-		return false
+		return cleared{}, false
 	}
 	snap, err := e.inspect.Inspect(ctx, op.ResourceType, op.DockerID)
 	switch {
 	case errors.Is(err, engine.ErrNotFound) && attempt == 1:
 		op.Race, op.Reason = true, alreadyGone
 		op.to(Skipped, e.now())
-		return false
+		return cleared{}, false
 	case errors.Is(err, engine.ErrNotFound): // gone during the wait
 		op.to(Verifying, e.now())
 		e.goneAfterFailure(context.WithoutCancel(ctx), op, before, measured)
-		return false
+		return cleared{}, false
 	case err != nil:
 		op.Error = "validation: " + err.Error()
 		op.to(Failed, e.now())
-		return false
+		return cleared{}, false
 	}
 	snap.CapturedAt = e.now()
 	op.Snapshot = &snap
-	if op.ResourceType == gc.Container && !stopped[snap.State] {
-		op.Race, op.Reason = true, fmt.Sprintf("now %s: orca removes only stopped containers", snap.State)
+	ok, unsafe := e.safe(op, c, snap, attempt)
+	if unsafe != nil {
+		op.Race, op.Reason = true, unsafe.Error()
 		op.to(Skipped, e.now())
-		return false
-	}
-	if why := e.checker.Recheck(c); why != "" {
-		op.Race, op.Reason = true, "changed since the plan: "+why
-		op.to(Skipped, e.now())
-		return false
+		return cleared{}, false
 	}
 	if ctx.Err() != nil {
 		e.stop(op, attempt)
-		return false
+		return cleared{}, false
 	}
-	return true
+	return ok, true
 }
 
 // stop ends an operation when the run is stopped before the given
@@ -549,13 +554,13 @@ func removed(op *Operation) bool {
 	return op.Status == Completed || (op.Status == Skipped && op.Reason == alreadyGone)
 }
 
-// stopped are the container states orca removes (S3-012): never a
-// running, paused or restarting container.
-var stopped = map[string]bool{"exited": true, "created": true, "dead": true}
-
 // remove makes the removal call; for build cache it also returns the bytes
-// the builder reports reclaimed.
-func (e *Executor) remove(ctx context.Context, op *Operation) (int64, error) {
+// the builder reports reclaimed. It refuses without the proof that this
+// attempt cleared the SAFE check (safe).
+func (e *Executor) remove(ctx context.Context, op *Operation, ok cleared) (int64, error) {
+	if ok.op != op || ok.attempt != op.Attempts {
+		panic(fmt.Sprintf("executor: removal of %s %s without a SAFE check", op.ResourceType, op.Name))
+	}
 	switch op.ResourceType {
 	case gc.Image:
 		return 0, e.remover.RemoveImage(ctx, op.DockerID)

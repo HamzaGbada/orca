@@ -185,7 +185,7 @@ func TestRunRetryIsValidatedAgain(t *testing.T) {
 	}
 	ops, _ := e.Run(context.Background(), mixedPlan())
 	old := opNamed(ops, "old-name")
-	if old.Status != Skipped || !old.Race || old.Reason != "now running: orca removes only stopped containers" {
+	if old.Status != Skipped || !old.Race || old.Reason != "not SAFE (not a GC root): now running: orca removes only stopped containers" {
 		t.Errorf("operation %+v", old)
 	}
 	if n := strings.Count(strings.Join(d.calls, ","), "rm old"); n != 1 {

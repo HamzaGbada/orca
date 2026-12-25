@@ -90,6 +90,49 @@ func TestOnlyDockerDriverImportsMoby(t *testing.T) {
 	}
 }
 
+// reachOutPackages reach other programs or the network, so Docker too
+// without the Moby SDK: the docker command, or the Docker socket over HTTP.
+var reachOutPackages = []string{"os/exec", "net", "net/http"}
+
+// allowedReachOut are the reviewed exceptions outside the drivers, by file
+// and import.
+var allowedReachOut = map[string]bool{
+	// orca graph --open: starts the desktop's URL opener (xdg-open/open).
+	"internal/controller/cli/graph.go os/exec": true,
+}
+
+// Only drivers talk to the outside world (06 §37): no other package can
+// reach Docker around internal/drivers/docker.
+func TestOnlyDriversReachOut(t *testing.T) {
+	for _, f := range sourceFiles(t) {
+		if strings.HasPrefix(f.pkgDir+"/", "internal/drivers/") {
+			continue
+		}
+		for _, imp := range imports(f) {
+			reach := slices.Contains(reachOutPackages, imp) || strings.HasPrefix(imp, "net/http/")
+			rel := strings.TrimPrefix(filepath.ToSlash(f.path), "../")
+			if reach && !allowedReachOut[rel+" "+imp] {
+				t.Errorf("%s imports %s; only internal/drivers/ may run programs or open connections (Docker only through internal/drivers/docker)", rel, imp)
+			}
+		}
+	}
+}
+
+// Layer eviction (ORCA-S3-026) is a contract for Sprint 5, implemented as
+// NOT_IMPLEMENTED: only drivers may import it, so nothing wires it or calls
+// it.
+func TestNothingUsesTheLayerEvictor(t *testing.T) {
+	const contract = "github.com/HamzaGbada/orca/internal/extensions/evictor"
+	for _, f := range sourceFiles(t) {
+		if strings.HasPrefix(f.pkgDir+"/", "internal/drivers/") || f.pkgDir == "internal/extensions/evictor" {
+			continue
+		}
+		if slices.Contains(imports(f), contract) {
+			t.Errorf("%s imports the layer eviction contract; only drivers may until Sprint 5", f.path)
+		}
+	}
+}
+
 // Dependencies flow downward: controller -> modules -> extensions <- drivers.
 // Only bootstrap (and main) may choose concrete drivers.
 func TestLayerDependencies(t *testing.T) {

@@ -283,11 +283,21 @@ func TestExecutorEndToEndOnRealDocker(t *testing.T) {
 		t.Fatal("the refused plan removed the image")
 	}
 
+	// Executed as orca gc --execute does: from the YAML plan file --plan
+	// writes.
+	var file bytes.Buffer
+	if err := a.Plan.WriteYAML(&file); err != nil {
+		t.Fatal(err)
+	}
+	planned, err := gc.ReadPlan(&file)
+	if err != nil {
+		t.Fatal(err)
+	}
 	x, err = svc.NewExecutor(ctx, origin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ops, err := x.Run(ctx, a.Plan)
+	ops, err := x.Run(ctx, planned)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -604,5 +614,92 @@ func TestDaemonLevelsOnRealDocker(t *testing.T) {
 	}
 	if out, err := dockerCLI(t, "volume", "inspect", w.volume); err == nil {
 		t.Errorf("level 2 left the REVIEW volume: %s", out)
+	}
+}
+
+// TestSafeOnRealDocker checks the SAFE definition on the test's own
+// resources: on a fresh look, then right before each removal, after a new
+// container started referencing the image and the volume.
+func TestSafeOnRealDocker(t *testing.T) {
+	e := connect(t)
+	ctx := context.Background()
+	w := newThrowaway(t, e)
+	cid, err := dockerCLI(t, "inspect", "-f", "{{.Id}}", w.container)
+	if err != nil {
+		t.Fatal(cid)
+	}
+	img, ctr, vol := "image:"+w.image, "container:"+cid, "volume:"+w.volume
+
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	svc, err := bootstrap.Connect(ctx, cli.Options{Timeout: 10 * time.Second, Overrides: []string{
+		"gc.review.recent=0", "gc.stopped_container_retention=0", "gc.volumes.enabled=true",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	a, err := svc.GC.Analyze(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	none := func(string) bool { return false }
+	for _, id := range []string{ctr, vol} {
+		if u := a.Safe(id, none); u != nil {
+			t.Errorf("%s: %v", id, u)
+		}
+	}
+	if u := a.Safe(img, none); u == nil || u.Clause != gc.NoActiveRefs || !strings.Contains(u.Why, w.container) {
+		t.Errorf("image while its container exists: %v", u)
+	}
+	if u := a.Safe(img, func(id string) bool { return id == ctr }); u != nil {
+		t.Errorf("image once its container is removed: %v", u)
+	}
+
+	a.Select(gc.Goal{All: true, IncludeReview: true})
+	var set []string
+	for _, id := range a.Plan.Selection.Candidates {
+		if id == img || id == ctr || id == vol {
+			set = append(set, id)
+		}
+	}
+	if len(set) != 3 {
+		t.Fatalf("deletion set %v; explain: %s", set, explain(a, img))
+	}
+	a.Plan.Selection.Candidates = set
+
+	// After the plan, a new container uses the image and mounts the volume.
+	late := w.token + "-late"
+	t.Cleanup(func() { _, _ = dockerCLI(t, "rm", "-f", late) })
+	if out, err := dockerCLI(t, "create", "--name", late, "-v", w.volume+":/v", w.tags[0], "/none"); err != nil {
+		t.Fatal(out)
+	}
+
+	x, err := svc.NewExecutor(ctx, executor.Origin{Version: "integration", Mode: "execute"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops, err := x.Run(ctx, a.Plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range ops {
+		t.Logf("%s %s %s: %s %s%s", op.ID, op.ResourceType, op.Name, op.Status, op.Reason, op.Error)
+		switch op.ResourceID {
+		case ctr:
+			if op.Status != executor.Completed {
+				t.Errorf("the planned container: %s", op.Status)
+			}
+		case img, vol:
+			if op.Status != executor.Skipped || !strings.HasPrefix(op.Reason, "not SAFE (no active references): container "+late) {
+				t.Errorf("%s: %s %s", op.ResourceType, op.Status, op.Reason)
+			}
+		}
+	}
+	if imageGone(t, e, w.image) {
+		t.Error("the image a new container uses was removed")
+	}
+	if out, err := dockerCLI(t, "volume", "inspect", w.volume); err != nil {
+		t.Errorf("the volume a new container mounts was removed: %s", out)
 	}
 }

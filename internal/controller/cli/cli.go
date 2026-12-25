@@ -56,6 +56,12 @@ type Services struct {
 	// Recover reconciles the audit logs of runs that did not finish
 	// (executor.Recover), as orca version.
 	Recover func(ctx context.Context, version string) ([]executor.Recovery, error)
+	// History totals the audit logs of the deleting runs, for the metrics.
+	History func() (executor.History, error)
+	// WriteMetrics replaces the metrics file orca daemon keeps, at
+	// MetricsFile.
+	WriteMetrics func(text []byte) error
+	MetricsFile  string
 	// Scheduler is when orca daemon runs GC; Disk, the pressure thresholds.
 	Scheduler scheduler.Config
 	Disk      pressure.Thresholds
@@ -129,11 +135,12 @@ var commands = []command{
 	{name: "inventory", summary: "Write the full resource inventory as JSON", flags: inventoryCmd},
 	{name: "graph", summary: "Write the dependency graph as an interactive HTML page, JSON or DOT", flags: graphCmd},
 	{name: "plan", summary: "Show the GC plan: what could be reclaimed and why (dry-run)", flags: planCmd},
-	{name: "plan diff", summary: "Compare two saved plans (orca plan --json > file)", flags: planDiffCmd,
-		args: []string{"<old.json>", "<new.json>"}, offline: true},
+	{name: "plan diff", summary: "Compare two saved plans (orca plan --json > file, or orca gc --plan)", flags: planDiffCmd,
+		args: []string{"<old-plan>", "<new-plan>"}, offline: true},
 	{name: "gc", summary: "Garbage collection: --dry-run, --plan, --execute <plan> or --interactive", flags: gcCmd},
 	{name: "explain", summary: "Explain why a resource is or is not a GC candidate", flags: explainCmd, args: []string{"<resource>"}},
-	{name: "daemon", summary: "Run GC on a schedule (scheduler: in the config): SAFE resources only, no confirmation", flags: daemonCmd},
+	{name: "daemon", summary: "Run GC on a schedule (scheduler: in the config): what scheduler.level allows, no confirmation", flags: daemonCmd},
+	{name: "metrics", summary: "Print the orca_* metrics: storage, reclaimable, candidates, protected, GC runs (text, or --json)", flags: metricsCmd},
 	{name: "recover", summary: "Reconcile a GC run that did not finish (a crash) with Docker; deletes nothing", flags: recoverCmd},
 }
 
@@ -251,8 +258,9 @@ func usage(w io.Writer) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Orca inspects Docker storage. Every command is read-only, except orca gc")
 	fmt.Fprintln(w, "--interactive and --execute, which delete only after you confirm, and orca")
-	fmt.Fprintln(w, "daemon, which deletes SAFE resources on its own only once scheduler.enabled is")
-	fmt.Fprintln(w, "set in the configuration. orca recover writes only to orca's own audit logs.")
+	fmt.Fprintln(w, "daemon, which deletes on its own, within scheduler.level, only once")
+	fmt.Fprintln(w, "scheduler.enabled is set in the configuration. orca recover writes only to")
+	fmt.Fprintln(w, "orca's own audit logs.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Commands:")
 	for _, c := range commands {

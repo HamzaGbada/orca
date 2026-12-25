@@ -93,6 +93,11 @@ var allowedMutations = map[string]bool{
 	// journal file per run, never overwriting one.
 	"internal/drivers/jsonl/jsonl.go os.MkdirAll": true,
 	"internal/drivers/jsonl/jsonl.go os.OpenFile": true,
+	// orca daemon's metrics file, next to the audit logs: replaced whole,
+	// through a temporary file renamed over it (removed if that fails).
+	"internal/drivers/jsonl/jsonl.go os.CreateTemp": true,
+	"internal/drivers/jsonl/jsonl.go os.Rename":     true,
+	"internal/drivers/jsonl/jsonl.go os.Remove":     true,
 }
 
 func TestNoFilesystemMutation(t *testing.T) {

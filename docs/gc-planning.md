@@ -14,12 +14,13 @@ orca plan diff old.json new.json
 orca explain <resource>        # why is this a candidate, or protected, or kept?
 orca explain <resource> --why-not
 orca gc --dry-run              # same as orca plan
-orca gc --plan                 # write the deletion set to gc-plan-<time>.json
+orca gc --plan                 # write the deletion set to gc-plan-<time>.yaml
 orca gc --execute <plan>       # delete it, after you type DELETE <size>
-orca gc --interactive          # Delete? [y/N] per candidate, then delete the approved ones
+orca gc --interactive          # Delete? [y/N] per candidate, then type DELETE <size> for the approved ones
 orca plan --free 20GB          # deletion set: free 20GB instead of reaching disk.target
 orca plan --all                # deletion set: every candidate the policy allows
 orca plan --include-review     # deletion set: REVIEW candidates too, after SAFE ones
+orca metrics                   # the plan's totals and the runs' history as orca_* metrics (§13)
 ```
 
 Implementation: `internal/modules/gc` (pure analysis of an inventory
@@ -288,7 +289,10 @@ set.
 
 ## 9. The plan file
 
-`orca plan --json` writes the plan, format `orca.plan/v1`:
+`orca plan --json` writes the plan, format `orca.plan/v1`; `orca gc --plan`
+writes the same fields, in the same order, as YAML, to be read by people
+(`gc-plan-<time>.yaml`). Orca reads either (`orca gc --execute`,
+`orca plan diff`), so JSON plan files from orca 0.4.0 still work:
 
 | Field | Meaning |
 |---|---|
@@ -304,7 +308,7 @@ set.
 | `layer_sizes` | `layerdb`, `inferred` or `unavailable` |
 | `warnings` | data that could not be collected |
 
-`orca plan diff old.json new.json` lists added (`+`), removed (`-`) and
+`orca plan diff old.json new.yaml` lists added (`+`), removed (`-`) and
 changed (`~`, class or reclaimable size) candidates, the totals before and
 after, and whether the Docker state and the policy are the same.
 
@@ -326,6 +330,8 @@ after, and whether the Docker state and the policy are the same.
   ([ADR 0002](adr/0002-deletion-boundary.md)).
 - **Protected stays protected.** Protection is decided before
   reachability and heuristics, and nothing re-classifies it.
+- **Nothing is deleted that is not SAFE**, checked right before each
+  removal attempt, whatever started the run ([§11](#11-executing-a-plan)).
 - **No double counting.** Exclusive layers are counted per image; shared
   layers once per plan; unknown sizes only as lower bounds.
 - **Explainable.** Every entry has at least one reason. `orca explain`
@@ -340,12 +346,38 @@ after, and whether the Docker state and the policy are the same.
 | Mode | What it does |
 |---|---|
 | `--dry-run` | the plan, as `orca plan` (same goal flags) |
-| `--plan` | the plan, and its deletion set written to a new `gc-plan-<time>.json` in the current directory (mode 0600, never overwriting); nothing if the set is empty |
+| `--plan` | the plan, and its deletion set written to a new `gc-plan-<time>.yaml` in the current directory (mode 0600, never overwriting); nothing if the set is empty |
 | `--execute <plan>` | deletes the deletion set of a plan file, after you type `DELETE <size>` (the size the plan frees, as shown) |
-| `--interactive` | shows each candidate of the deletion set in deletion order and asks `Delete? [y/N]`; a candidate is kept without asking when something that must be removed before it was kept; then one `[y/N]` for everything approved, then one run |
+| `--interactive` | shows each candidate of the deletion set in deletion order and asks `Delete? [y/N]`; a candidate is kept without asking when something that must be removed before it was kept; then the warning and `DELETE <size>` (the size the approved ones free) for everything approved, then one run |
 
 Both deleting modes:
 
+- **Warn, then ask for a typed phrase** (§36 of the Sprint 3 plan): what
+  will be deleted, counted by type, and what it frees, then the phrase to
+  type. Anything else, or the end of input, deletes nothing:
+
+  ```text
+  WARNING
+
+  Orca will delete:
+
+    12 images
+    7 containers
+    31 build cache entries
+
+  Estimated reclaim:
+    54.2GB
+
+  Type:
+
+      DELETE 54.2GB
+
+  to continue (anything else cancels):
+  ```
+
+  The reclaim reads `at least 54.2GB` when part of it is unknown
+  (`--interactive` always: the approved ones are recounted as a lower
+  bound); the phrase is the same size, without "at least".
 - **Need a terminal.** With stdin piped or redirected from a file, nothing
   is deleted. There is no flag to skip the confirmation; the only way to
   delete without one is `orca daemon` ([§12](#12-scheduled-gc-orca-daemon)),
@@ -358,10 +390,24 @@ Both deleting modes:
 - **Re-validate each resource right before removing it**, against a fresh
   look at Docker and the *current* configuration: one look before the
   prompt, a new one whenever Docker reports an event that could change a
-  decision. A resource now in use, recreated, protected, riskier (SAFE →
-  REVIEW), no longer allowed by the deletion policy, or now needing
-  something removed first that the plan doesn't hold is SKIPPED as a race.
-  So is a container that is not stopped (`exited`, `created`, `dead`).
+  decision. Every attempt (retries included) must clear the **SAFE
+  check**, the definition of `01-developer-guide.md` §4.6 and §34 of the
+  Sprint 3 plan in code (`gc.Analysis.Safe`, then the executor):
+
+  | Clause | Fails when |
+  |---|---|
+  | resource type supports safe deletion | not a container, image, volume or build cache; an external volume |
+  | not a GC root | protected, a container not stopped (`exited`, `created`, `dead`), build cache in use by a build: also from the resource itself, read right before |
+  | not reachable from a GC root | something a root keeps uses it |
+  | no active references | anything still uses or mounts it that this run hasn't removed |
+  | policy permits deletion | the current deletion policy skips it |
+  | pre-delete validation succeeds | removing it is no longer what the plan decided: recreated, riskier (SAFE → REVIEW), now needing something removed first the plan doesn't hold |
+
+  A resource that fails is SKIPPED as a race, and the reason names the
+  clause: `not SAFE (no active references): container web uses it`. The
+  removal call can't be made without the proof of a passing check for that
+  attempt. REVIEW candidates you selected (`--include-review`) can clear
+  it: the class says who chooses, not whether deleting is safe.
 - **Remove one resource per call, unforced**, in deletion order, and verify
   it is gone. Nothing is ever rolled back: a Docker deletion can't be
   undone. If a removal (or its validation or verification) FAILS,
@@ -503,4 +549,36 @@ on a remote one the daemon stops with an error.
 It logs to stderr (`--json`: JSON lines): start, each next due time, each
 run's trigger, outcome, counts, recovered space and audit log, and why a
 cycle deleted nothing. A failed cycle is logged and the daemon goes on.
+After each cycle it replaces its metrics file (§13), `metrics.txt` in the
+history directory (logged at start as `metrics_file`): from the cycle's own
+look at Docker, or a new look when the cycle deleted something. A cycle that
+couldn't look at Docker leaves the file as it was; failing to write it is
+logged and never stops the daemon.
 `configs/systemd/orca-daemon.service` is an example unit.
+
+## 13. Metrics
+
+`orca metrics` prints Orca's metrics: a fresh look at Docker (as
+`orca plan`, with the configuration's policy) and the audit logs of every
+deleting run in the history directory, read without locking them (a run
+going on counts as unfinished). Nothing to install, no server, no port:
+the text is one `name value` line per metric, after a `# HELP` and a
+`# TYPE` line, i.e. the Prometheus text format, which people read as is and
+tools that know it parse. `--json` gives the same as one object.
+`orca daemon` writes the same text to `<history dir>/metrics.txt` after each
+cycle (§12), atomically (a temporary file renamed over it).
+
+| Metric | Type | What |
+|---|---|---|
+| `orca_storage_bytes` | gauge | what Docker uses: image layers (each counted once), container writable layers, volumes, build cache |
+| `orca_storage_usage_ratio` | gauge | used fraction of the data root's filesystem; only for a local daemon |
+| `orca_reclaimable_bytes{class="safe"\|"review"}` | gauge | the plan's totals (§5): SAFE, and what REVIEW adds |
+| `orca_candidates_total{class="safe"\|"review"}` | gauge | candidates by class |
+| `orca_protected_objects` | gauge | PROTECTED resources |
+| `orca_gc_runs_total{outcome="success"\|"partial_success"\|"failed"\|"unfinished"}` | counter | deleting runs, by outcome (a recovered run counts with the outcome `orca recover` gave it) |
+| `orca_gc_reclaimed_bytes` | counter | what the runs freed, as measured |
+| `orca_gc_failed_operations` | counter | failed removals |
+
+The counters come from the audit logs, so deleting old logs lowers them.
+Implementation: `internal/modules/metrics`, `executor.ReadHistory`, command in
+`internal/controller/cli/metrics.go`.
