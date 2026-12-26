@@ -123,7 +123,8 @@ type Logs struct {
 	Unlimited       int
 	Large           int
 	// Projected30 is what the unlimited logs will take in 30 days at their
-	// average growth since their containers were created (logs.Projected30).
+	// measured growth (telemetry), else their average growth since their
+	// containers were created (logs.Projected30).
 	Projected30 int64
 }
 
@@ -132,7 +133,7 @@ type Recovery struct {
 }
 
 // Summarize builds the report of one inventory.
-func Summarize(inv inventory.Inventory) Report {
+func Summarize(inv inventory.Inventory, measured map[string]int64) Report {
 	r := Report{Host: inv.Host, Disk: inv.Disk, Consistent: inv.Consistent, Warnings: inv.Warnings}
 
 	r.Images.Total = len(inv.Images)
@@ -187,7 +188,7 @@ func Summarize(inv inventory.Inventory) Report {
 		}
 	}
 
-	r.Logs.Projected30 = logs.Projected30(logs.Analyze(inv, inv.CollectedAt))
+	r.Logs.Projected30 = logs.Projected30(logs.Analyze(inv, inv.CollectedAt, measured))
 
 	r.Volumes.Total = len(inv.Volumes)
 	for _, v := range inv.Volumes {

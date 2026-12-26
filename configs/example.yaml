@@ -26,6 +26,15 @@ logs:
     max_size: 10m
     max_file: 3
 
+# Telemetry, off by default: orca daemon records each run and mount, and
+# hourly storage snapshots, in telemetry-*.jsonl files in the history
+# directory (one per month, removed past the retention). orca history shows
+# them; orca logs measures log growth from them; the GC planner keeps a
+# regularly used image or volume at least WARM between its uses.
+telemetry:
+  enabled: false
+  retention: 90d
+
 # orca recommend: a writable layer at least this large, and at least its
 # image's size, is "large generated data" that belongs in a bind mount or a
 # volume. Persistent-looking data (database directories, and

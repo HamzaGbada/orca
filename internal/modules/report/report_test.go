@@ -54,7 +54,7 @@ func TestSummarize(t *testing.T) {
 		},
 	}
 
-	r := Summarize(inv)
+	r := Summarize(inv, nil)
 
 	if r.Images.Total != 5 || r.Images.Tagged != 2 || r.Images.Dangling != 2 || r.Images.Intermediate != 1 || r.Images.Used != 1 {
 		t.Errorf("image counts = %+v", r.Images)

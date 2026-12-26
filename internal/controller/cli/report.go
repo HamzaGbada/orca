@@ -30,7 +30,7 @@ func reportCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 		if err != nil {
 			return err
 		}
-		r := report.Summarize(inv)
+		r := report.Summarize(inv, measuredLogRates(e, inv))
 		printWarnings(e, r.Warnings)
 		if e.json {
 			return writeJSON(e.stdout, r)
@@ -135,7 +135,7 @@ func writeExplorer(w io.Writer, r report.Report, configSource string, x explorer
 	row(w, "Unlimited growth", "%d of %d containers", r.Logs.Unlimited, r.Logs.Count)
 	row(w, "Large", "%d", r.Logs.Large)
 	if r.Logs.Projected30 > 0 {
-		row(w, "In 30 days", "%s for the unlimited logs, at their average growth (orca logs)", size(r.Logs.Projected30))
+		row(w, "In 30 days", "%s for the unlimited logs, at their measured or average growth (orca logs)", size(r.Logs.Projected30))
 	}
 
 	if len(x.heat) > 0 {

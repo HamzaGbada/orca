@@ -31,6 +31,12 @@ func TestUsageWatcherOnRealDocker(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	wake := make(chan struct{}, 1)
 	w := usage.NewWatcher(e, usage.Memory{}, save, log, wake)
+	var told []usage.Use // for telemetry
+	w.OnUse = func(u usage.Use) {
+		if u.ID == img || u.ID == vol {
+			told = append(told, u)
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { w.Run(ctx); close(done) }()
@@ -69,6 +75,14 @@ func TestUsageWatcherOnRealDocker(t *testing.T) {
 	m := wait("run recorded", func(m usage.Memory) bool { return m.Images[img].Uses == 1 && m.Volumes[vol].Uses == 1 })
 	if since := time.Since(m.Images[img].LastUsed); since < -time.Minute || since > time.Minute || time.Since(m.Volumes[vol].LastUsed) > time.Minute {
 		t.Errorf("last uses: %+v", m)
+	}
+	info, err := e.Info(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// told is written holding the watcher; wait's Save took it since.
+	if len(told) != 2 || told[0].Daemon != info.ID || told[0].Name != tag && told[1].Name != tag {
+		t.Errorf("told %+v", told)
 	}
 	select {
 	case <-wake: // container create: an early disk check

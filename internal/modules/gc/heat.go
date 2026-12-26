@@ -5,6 +5,7 @@ import (
 
 	"github.com/HamzaGbada/orca/internal/modules/graph"
 	"github.com/HamzaGbada/orca/internal/modules/inventory"
+	"github.com/HamzaGbada/orca/internal/modules/usage"
 	"github.com/HamzaGbada/orca/internal/shared/duration"
 )
 
@@ -49,7 +50,10 @@ func heated(t Type) bool {
 //     and .cold (an unknown age is COLD);
 //  2. reused (a build cache record used twice or more, an image or volume
 //     used by two containers or more): one tier warmer;
-//  3. a resource of a project active within gc.heat.hot: at least WARM.
+//  3. a resource of a project active within gc.heat.hot: at least WARM;
+//  4. an image or volume used regularly (telemetry: every ~E, E within
+//     gc.heat.cold), last used within 2E (its next use is due): at least
+//     WARM (never used: far older).
 func (ix *index) heat(r *resource, p Policy) HeatInfo {
 	tier, why := 2, "age unknown"
 	ref, what := r.lastUsed, "last used"
@@ -80,7 +84,22 @@ func (ix *index) heat(r *resource, p Policy) HeatInfo {
 			why += fmt.Sprintf("; project %s active %s: at least WARM", name, duration.Ago(ix.now, last))
 		}
 	}
+	if iv := interval(r); iv.Every > 0 && iv.Every <= p.HeatCold && ix.now.Sub(r.lastUsed) <= 2*iv.Every && tier > 1 {
+		tier = 1
+		why += fmt.Sprintf("; used every ~%s (%d uses recorded), next use due: at least WARM", duration.Approx(iv.Every), iv.Uses)
+	}
 	return HeatInfo{Heats[tier], why}
+}
+
+// interval is how regularly an image or volume is used (telemetry).
+func interval(r *resource) usage.Interval {
+	switch r.typ {
+	case Image:
+		return r.image.Interval
+	case Volume:
+		return r.volume.Interval
+	}
+	return usage.Interval{}
 }
 
 // reuse is how many times a resource was used, for the types that say.

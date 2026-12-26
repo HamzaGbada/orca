@@ -51,9 +51,11 @@ type Entry struct {
 	MaxSize int64 `json:"max_size,omitempty"`
 	MaxFile int   `json:"max_file,omitempty"`
 	Cap     int64 `json:"cap,omitempty"`
-	// PerDay is the average growth since the container was created
-	// (Unlimited, size known, at least an hour old); -1 otherwise.
-	PerDay int64 `json:"per_day"`
+	// PerDay is the growth per day of an unlimited log of known size:
+	// measured by telemetry when it has a rate (Measured), else the average
+	// since the container was created (at least an hour old); -1 otherwise.
+	PerDay   int64 `json:"per_day"`
+	Measured bool  `json:"measured,omitempty"`
 	// Projected is the size in Horizon: Size + PerDay × 30 when unlimited,
 	// Cap when rotated; -1 when unknown.
 	Projected int64 `json:"projected"`
@@ -61,8 +63,9 @@ type Entry struct {
 }
 
 // Analyze describes the log of every container of inv at now, the largest
-// projection first, then the largest size, then by name.
-func Analyze(inv inventory.Inventory, now time.Time) []Entry {
+// projection first, then the largest size, then by name. measured are the
+// growth rates per day telemetry measured, by container ID (nil: none).
+func Analyze(inv inventory.Inventory, now time.Time, measured map[string]int64) []Entry {
 	out := make([]Entry, 0, len(inv.Containers))
 	for _, c := range inv.Containers {
 		e := Entry{ContainerID: c.ID, Container: c.Name, Project: c.Project.Name, Driver: c.Log.Driver,
@@ -70,8 +73,12 @@ func Analyze(inv inventory.Inventory, now time.Time) []Entry {
 		switch {
 		case c.Log.Unlimited:
 			e.Storage = Unlimited
-			if age := now.Sub(c.CreatedAt); e.Size >= 0 && age >= minAge {
+			if rate, ok := measured[c.ID]; ok && e.Size >= 0 {
+				e.PerDay, e.Measured = rate, true
+			} else if age := now.Sub(c.CreatedAt); e.Size >= 0 && age >= minAge {
 				e.PerDay = int64(float64(e.Size) / age.Hours() * 24)
+			}
+			if e.PerDay >= 0 {
 				e.Projected = e.Size + e.PerDay*int64(Horizon/(24*time.Hour))
 			}
 		case c.Log.Driver == "json-file" || c.Log.Driver == "local":

@@ -21,6 +21,7 @@ orca plan --free 20GB          # deletion set: free 20GB instead of reaching dis
 orca plan --all                # deletion set: every candidate the policy allows
 orca plan --include-review     # deletion set: REVIEW candidates too, after SAFE ones
 orca metrics                   # the plan's totals and the runs' history as orca_* metrics (§13)
+orca history                   # storage growth and usage over time, from telemetry (§14)
 ```
 
 Implementation: `internal/modules/gc` (pure analysis of an inventory
@@ -202,10 +203,14 @@ reuse and project activity, never from size or sharing:
    image or a volume used by two containers or more, or run or mounted
    twice or more as recorded by `orca daemon` (§12; containers have no
    reuse count);
-3. a resource of a project active within `gc.heat.hot` is at least WARM.
+3. a resource of a project active within `gc.heat.hot` is at least WARM;
+4. used regularly, at least WARM: with telemetry (§14), an image or volume
+   used at least 3 times over the retention window, every `E` on median
+   with `E` at most `gc.heat.cold`, and last used within `2E` (its next
+   use is due): `used every ~7 days (4 uses recorded), next use due: at
+   least WARM`. A weekly job's image stays WARM between its runs.
 
-Time between uses needs repeated measurements and waits for the telemetry
-store (guide 07 §10). The boundaries must be positive and increasing. Heat
+The boundaries must be positive and increasing. Heat
 refines the score: with the default weight, an ICE candidate ranks above a
 COLD one of the same size and age. Set `gc.weights.heat: 0` to rank as
 before. It never changes a class or what is protected. Plans show it per
@@ -716,3 +721,42 @@ cycle (§12), atomically (a temporary file renamed over it).
 The counters come from the audit logs, so deleting old logs lowers them.
 Implementation: `internal/modules/metrics`, `executor.ReadHistory`, command in
 `internal/controller/cli/metrics.go`.
+
+## 14. Telemetry (orca history)
+
+Off by default. With `telemetry.enabled: true`, `orca daemon` keeps a
+history of the host, in JSON lines files in the history directory, one
+file per month and kind:
+
+- `telemetry-uses-<YYYY-MM>.jsonl`: each container start (its image) and
+  each volume mount the watcher records (§12), with its time and Docker
+  daemon;
+- `telemetry-snapshots-<YYYY-MM>.jsonl`: after a cycle, at most hourly,
+  what Docker used: the disk, images, containers, volumes, build cache and
+  logs, each volume's size and each container log's size (where measured,
+  i.e. as root).
+
+Months that ended more than `telemetry.retention` (90d, at least 1d) ago
+are removed after each cycle. Nothing else is stored, and nothing leaves
+the host. Files are appended to, never rewritten; a line that cannot be
+read is skipped. No database: SQLite (guide 07 §10) would add about 5 MB
+to Orca and need a newer Go; JSON lines need nothing.
+
+What reads it, while telemetry is enabled, for the Docker daemon it was
+recorded on:
+
+- `orca history [--days 30] [--json]`: storage then and now, its change
+  and change per day; the volumes and logs that grew, the most first; the
+  images and volumes used most, how often and how regularly
+  (`every ~6 hours`, from 3 uses). It reads the files whatever
+  `telemetry.enabled` says, so old files stay viewable;
+- `orca logs`, `orca report`: an unlimited log's growth per day is
+  measured (`1MB (measured)`) from the first snapshot after it last shrank
+  (rotated or truncated), over at least a day; else the average since the
+  container was created, as before;
+- the heat model (§6, rule 4): time between uses.
+
+Like recorded usage, it can only make a resource look more used, never
+less: it can delay a deletion, never cause one, and it changes no class.
+Implementation: `internal/modules/telemetry`, `jsonl.Dir.Append`, command
+in `internal/controller/cli/history.go`.

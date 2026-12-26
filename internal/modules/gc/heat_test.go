@@ -181,3 +181,37 @@ func TestRecordedUsage(t *testing.T) {
 		}
 	}
 }
+
+// Used regularly (telemetry): at least WARM while the next use is due.
+func TestHeatRegularUse(t *testing.T) {
+	p := DefaultPolicy() // cold 90d
+	ix := &index{now: now}
+	monthly := usage.Interval{Every: 30 * duration.Day, Uses: 5}
+	img := func(iv usage.Interval) *inventory.Image { return &inventory.Image{Interval: iv} }
+	for _, tt := range []struct {
+		name string
+		r    resource
+		want Heat
+		why  string
+	}{
+		{"monthly, 35 days", resource{typ: Image, lastUsed: daysAgo(35), image: img(monthly)}, HeatWarm,
+			"last used 35 days ago; used every ~30 days (5 uses recorded), next use due: at least WARM"},
+		{"monthly, 60 days", resource{typ: Image, lastUsed: daysAgo(60), image: img(monthly)}, HeatWarm, "used every ~30 days"},
+		{"monthly, 61 days", resource{typ: Image, lastUsed: daysAgo(61), image: img(monthly)}, HeatCold, ""},
+		{"volume weekly, 100 days", resource{typ: Volume, lastUsed: daysAgo(100), volume: &inventory.Volume{Interval: usage.Interval{Every: 7 * duration.Day, Uses: 9}}}, HeatIce, ""},
+		{"volume 60-daily, 100 days", resource{typ: Volume, lastUsed: daysAgo(100), volume: &inventory.Volume{Interval: usage.Interval{Every: 60 * duration.Day, Uses: 3}}}, HeatWarm, "used every ~60 days (3 uses"},
+		{"every 91 days: beyond cold", resource{typ: Image, lastUsed: daysAgo(100), image: img(usage.Interval{Every: 91 * duration.Day, Uses: 3})}, HeatIce, ""},
+		{"every 90 days", resource{typ: Image, lastUsed: daysAgo(100), image: img(usage.Interval{Every: 90 * duration.Day, Uses: 3})}, HeatWarm, ""},
+		{"never used, created long ago", resource{typ: Image, created: daysAgo(35), image: img(monthly)}, HeatCold, ""},
+		{"already warm", resource{typ: Image, lastUsed: daysAgo(3), image: img(monthly)}, HeatWarm, "last used 3 days ago"},
+	} {
+		h := ix.heat(&tt.r, p)
+		if h.Tier != tt.want || !strings.Contains(h.Reason, tt.why) || (tt.name == "already warm" && strings.Contains(h.Reason, "every")) ||
+			(tt.want != HeatWarm && strings.Contains(h.Reason, "every")) {
+			t.Errorf("%s: %s (%s), want %s (…%s…)", tt.name, h.Tier, h.Reason, tt.want, tt.why)
+		}
+	}
+	if interval(&resource{typ: Container}) != (usage.Interval{}) {
+		t.Error("containers have no interval")
+	}
+}

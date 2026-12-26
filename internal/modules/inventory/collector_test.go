@@ -416,3 +416,28 @@ func TestCollectAppliesUsage(t *testing.T) {
 		t.Errorf("warnings %v", inv.Warnings)
 	}
 }
+
+func TestCollectAppliesIntervals(t *testing.T) {
+	var asked string
+	collect := func(err error) Inventory {
+		t.Helper()
+		c := NewCollector(newFake(), fakeFS{}, nil, Options{Disk: pressure.DefaultThresholds, Volumes: volumes.DefaultPolicy,
+			Intervals: func(daemon string) (map[string]usage.Interval, map[string]usage.Interval, error) {
+				asked = daemon
+				return map[string]usage.Interval{"sha256:app": {Every: time.Hour, Uses: 3}}, map[string]usage.Interval{"scratch": {Every: time.Minute, Uses: 4}}, err
+			}})
+		inv, cerr := c.Collect(context.Background())
+		if cerr != nil {
+			t.Fatal(cerr)
+		}
+		return inv
+	}
+	inv := collect(nil)
+	if asked != "daemon-1" || inv.Images[0].Interval.Every != time.Hour || inv.Volumes[1].Interval.Uses != 4 || inv.Volumes[0].Interval.Uses != 0 {
+		t.Errorf("asked %q; image %+v; volumes %+v %+v", asked, inv.Images[0].Interval, inv.Volumes[0].Interval, inv.Volumes[1].Interval)
+	}
+	inv = collect(errors.New("permission denied"))
+	if inv.Images[0].Interval.Uses != 0 || !strings.Contains(strings.Join(inv.Warnings, "\n"), "telemetry not read: permission denied") {
+		t.Errorf("%+v %v", inv.Images[0].Interval, inv.Warnings)
+	}
+}

@@ -56,9 +56,10 @@ func median(times []time.Time) time.Duration {
 	return gaps[(len(gaps)-1)/2]
 }
 
-// LogRates is the measured growth per day of each container log whose
-// current size is known (current, at now): from the first snapshot after
-// it last shrank (rotated or truncated), over at least MinSpan.
+// LogRates is the measured growth per day of each container log, from its
+// current size (current, at now; -1 unknown: no rate, as a shrink) and the
+// first snapshot after it last shrank (rotated or truncated), over at
+// least MinSpan.
 func LogRates(snaps []Snapshot, now time.Time, current map[string]int64) map[string]int64 {
 	rates := map[string]int64{}
 	for id, size := range current {
@@ -181,10 +182,8 @@ func grown(snaps []Snapshot, items func(Snapshot) map[string]Growth) []Growth {
 		if g.Now <= f.size {
 			continue
 		}
-		g.Then = f.size
-		if span := last.Time.Sub(f.t); span > 0 {
-			g.PerDay = int64(float64(g.Now-g.Then) / span.Hours() * 24)
-		}
+		g.Then = f.size // grown: first seen in an earlier snapshot
+		g.PerDay = int64(float64(g.Now-g.Then) / last.Time.Sub(f.t).Hours() * 24)
 		out = append(out, g)
 	}
 	slices.SortFunc(out, func(a, b Growth) int {

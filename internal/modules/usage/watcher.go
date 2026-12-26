@@ -34,10 +34,9 @@ type Watcher struct {
 	wake  chan<- struct{} // nil: no early disk checks
 	retry time.Duration   // before watching a lost stream again
 
-	// OnUse, when set before Run, is told of each use recorded: kind
-	// "image" (a container start; name is the image as the container
-	// names it) or "volume" (a mount).
-	OnUse func(kind, id, name string, t time.Time)
+	// OnUse, when set before Run, is told of each use recorded. It is
+	// called holding the watcher: it must not call it back.
+	OnUse func(Use)
 
 	mu     sync.Mutex
 	mem    Memory
@@ -184,7 +183,7 @@ func (w *Watcher) imageOf(ctx context.Context, ev engine.Event) string {
 
 func (w *Watcher) told(kind, id, name string, t time.Time) {
 	if w.OnUse != nil {
-		w.OnUse(kind, id, name, t)
+		w.OnUse(Use{Daemon: w.mem.Daemon, Kind: kind, ID: id, Name: name, Time: t})
 	}
 }
 

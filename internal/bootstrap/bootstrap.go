@@ -28,6 +28,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/layers"
 	"github.com/HamzaGbada/orca/internal/modules/recommend"
 	"github.com/HamzaGbada/orca/internal/modules/storage"
+	"github.com/HamzaGbada/orca/internal/modules/telemetry"
 	"github.com/HamzaGbada/orca/internal/modules/usage"
 )
 
@@ -69,6 +70,16 @@ func Wire(cfg config.Config, dc Docker) *cli.Services {
 		LargeLogBytes: cfg.LargeLogBytes,
 		Volumes:       cfg.Volumes,
 		Usage:         func() (usage.Memory, error) { return readUsage(usageFile) },
+	}
+	if cfg.Telemetry.Enabled { // files left from an earlier run stay unread
+		opts.Intervals = func(daemon string) (map[string]usage.Interval, map[string]usage.Interval, error) {
+			uses, err := telemetry.ReadUses(history(cfg), daemon, time.Now().Add(-cfg.Telemetry.Retention))
+			if err != nil {
+				return nil, nil, err
+			}
+			images, volumes := telemetry.Intervals(uses)
+			return images, volumes, nil
+		}
 	}
 	collector := inventory.NewCollector(dc, fs, filesystem.LayerDB{}, opts)
 	// Planning (orca plan, gc, explain, daemon, and the executor's fresh
@@ -113,10 +124,12 @@ func Wire(cfg config.Config, dc Docker) *cli.Services {
 			return executor.New(dc, executor.NewInspector(dc), dc, executor.NewPlanner(planning, cfg.GC), disk,
 				history(cfg), o, cfg.Failures), nil
 		},
-		History:      func() (executor.History, error) { return executor.ReadHistory(history(cfg)) },
-		WriteMetrics: func(text []byte) error { return history(cfg).Replace(metricsFile, text) },
-		MetricsFile:  filepath.Join(string(history(cfg)), metricsFile),
-		UsageFile:    usageFile,
+		History:        func() (executor.History, error) { return executor.ReadHistory(history(cfg)) },
+		WriteMetrics:   func(text []byte) error { return history(cfg).Replace(metricsFile, text) },
+		MetricsFile:    filepath.Join(string(history(cfg)), metricsFile),
+		UsageFile:      usageFile,
+		Telemetry:      cfg.Telemetry,
+		TelemetryStore: history(cfg),
 		// An unreadable usage file is started over: it only ever adds uses.
 		NewWatcher: func(log *slog.Logger, wake chan<- struct{}) *usage.Watcher {
 			mem, err := readUsage(usageFile)

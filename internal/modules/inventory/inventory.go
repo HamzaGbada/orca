@@ -106,6 +106,8 @@ type Image struct {
 	UniqueSize int64
 	// Usage is what orca daemon recorded: container starts, the last use.
 	Usage usage.Record
+	// Interval is how regularly it is used, from telemetry; zero unknown.
+	Interval usage.Interval
 }
 
 type Volume struct {
@@ -125,6 +127,8 @@ type Volume struct {
 	// Usage is what orca daemon recorded: mounts, the last use (LastUsed
 	// includes it).
 	Usage usage.Record
+	// Interval is how regularly it is mounted, from telemetry; zero unknown.
+	Interval usage.Interval
 }
 
 // BindMount is a host path mounted into a container. The data belongs to

@@ -24,7 +24,7 @@ func logsCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 			return err
 		}
 		printWarnings(e, inv.Warnings)
-		entries := logs.Analyze(inv, inv.CollectedAt)
+		entries := logs.Analyze(inv, inv.CollectedAt, measuredLogRates(e, inv))
 		if *rotation {
 			writeRotation(e.stdout, e.svc.LogRotation, entries)
 			return nil
@@ -36,7 +36,7 @@ func logsCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 		fmt.Fprintln(w, "CONTAINER\tPROJECT\tDRIVER\tSIZE\tROTATION\tGROWTH/DAY\tIN 30 DAYS")
 		for _, l := range entries {
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", l.Container, orDash(l.Project), l.Driver, sizeOrDash(l.Size),
-				rotationText(l), sizeOrDash(l.PerDay), projectedText(l))
+				rotationText(l), growthText(l), projectedText(l))
 		}
 		if err := w.Flush(); err != nil {
 			return err
@@ -57,6 +57,14 @@ func rotationText(l logs.Entry) string {
 		return "not stored by Docker"
 	}
 	return string(l.Storage)
+}
+
+// growthText is the growth per day, marked when telemetry measured it.
+func growthText(l logs.Entry) string {
+	if l.Measured {
+		return sizeOrDash(l.PerDay) + " (measured)"
+	}
+	return sizeOrDash(l.PerDay)
 }
 
 func projectedText(l logs.Entry) string {
@@ -82,8 +90,12 @@ func writeLogWarnings(w io.Writer, entries []logs.Entry) {
 		}
 		switch {
 		case l.Storage == logs.Unlimited && l.PerDay >= 0:
-			fmt.Fprintf(w, "WARNING: %s: unlimited log, %s now, %s/day on average since created: %s in 30 days.\n",
-				l.Container, size(l.Size), size(l.PerDay), size(l.Projected))
+			how := "on average since created"
+			if l.Measured {
+				how = "measured by telemetry"
+			}
+			fmt.Fprintf(w, "WARNING: %s: unlimited log, %s now, %s/day %s: %s in 30 days.\n",
+				l.Container, size(l.Size), size(l.PerDay), how, size(l.Projected))
 		case l.Large:
 			fmt.Fprintf(w, "WARNING: %s: large log, %s.\n", l.Container, size(l.Size))
 		}

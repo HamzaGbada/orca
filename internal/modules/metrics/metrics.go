@@ -42,7 +42,7 @@ type Metrics struct {
 
 // Compute takes the metrics of an analysis and the runs' history.
 func Compute(a *gc.Analysis, h executor.History) Metrics {
-	r := report.Summarize(a.Inventory())
+	r := report.Summarize(a.Inventory(), nil)
 	t := a.Plan.Totals
 	m := Metrics{
 		StorageBytes:     r.Images.Size + r.Containers.Writable + r.Volumes.Size + r.BuildCache.Size,

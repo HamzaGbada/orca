@@ -35,7 +35,7 @@ func TestAnalyze(t *testing.T) {
 		ctr("journal", day, inventory.Log{Driver: "journald", Size: -1}),
 		ctr("quiet", day, inventory.Log{Driver: "none", Size: -1}),
 	}}
-	got := Analyze(inv, now)
+	got := Analyze(inv, now, nil)
 	var order []string
 	byName := map[string]Entry{}
 	for _, e := range got {
@@ -64,7 +64,7 @@ func TestAnalyze(t *testing.T) {
 		}
 	}
 	for _, opts := range []map[string]string{{"max-size": "0"}, {"max-file": "0"}} {
-		if e := Analyze(inventory.Inventory{Containers: []inventory.Container{ctr("z", day, inventory.Log{Driver: "json-file", Options: opts})}}, now)[0]; e.Cap != -1 {
+		if e := Analyze(inventory.Inventory{Containers: []inventory.Container{ctr("z", day, inventory.Log{Driver: "json-file", Options: opts})}}, now, nil)[0]; e.Cap != -1 {
 			t.Errorf("%v: cap %d, want -1 (unreadable)", opts, e.Cap)
 		}
 	}
@@ -94,5 +94,36 @@ func TestRotationValidate(t *testing.T) {
 	}
 	if err := (Rotation{"1k", 1}).Validate(); err != nil {
 		t.Errorf("smallest: %v", err)
+	}
+}
+
+// A growth rate telemetry measured wins over the lifetime average, even
+// for a young container; not for an unmeasured size or a rotated log.
+func TestAnalyzeMeasured(t *testing.T) {
+	day := 24 * time.Hour
+	inv := inventory.Inventory{Containers: []inventory.Container{
+		ctr("api", 10*day, inventory.Log{Driver: "json-file", Size: 4500 * mib, Unlimited: true}),
+		ctr("young", 30*time.Minute, inventory.Log{Driver: "json-file", Size: 100 * mib, Unlimited: true}),
+		ctr("idle", 10*day, inventory.Log{Driver: "json-file", Size: mib, Unlimited: true}),
+		ctr("unmeasured", 5*day, inventory.Log{Driver: "json-file", Size: -1, Unlimited: true}),
+		ctr("web", day, inventory.Log{Driver: "json-file", Options: map[string]string{"max-size": "10m", "max-file": "3"}, Size: 2 * mib}),
+		ctr("avg", 10*day, inventory.Log{Driver: "json-file", Size: 10 * mib, Unlimited: true}),
+	}}
+	measured := map[string]int64{"api-id": 10 * mib, "young-id": mib, "idle-id": 0, "unmeasured-id": mib, "web-id": mib}
+	got := map[string]Entry{}
+	for _, e := range Analyze(inv, now, measured) {
+		got[e.Container] = e
+	}
+	for name, want := range map[string][3]int64{ // per day, projected, measured
+		"api": {10 * mib, 4500*mib + 300*mib, 1}, "young": {mib, 130 * mib, 1}, "idle": {0, mib, 1},
+		"unmeasured": {-1, -1, 0}, "web": {-1, 30 * mib, 0}, "avg": {mib, 40 * mib, 0},
+	} {
+		e := got[name]
+		if e.PerDay != want[0] || e.Projected != want[1] || e.Measured != (want[2] == 1) {
+			t.Errorf("%s: per day %d, projected %d, measured %v; want %v", name, e.PerDay, e.Projected, e.Measured, want)
+		}
+	}
+	if n := Projected30(Analyze(inv, now, measured)); n != 4800*mib+130*mib+mib+40*mib {
+		t.Errorf("projected30 %d", n)
 	}
 }

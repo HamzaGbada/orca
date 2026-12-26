@@ -24,6 +24,13 @@ type Record struct {
 	Uses int `json:"uses"`
 }
 
+// Use is one use the watcher recorded: kind "image" (a container start;
+// Name is the image as the container names it) or "volume" (a mount).
+type Use struct {
+	Daemon, Kind, ID, Name string
+	Time                   time.Time
+}
+
 // Interval is how regularly a resource is used, from the uses telemetry
 // recorded: the median time between them.
 type Interval struct {

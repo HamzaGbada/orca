@@ -68,6 +68,23 @@ change CLI output and JSON fields.
   (from Docker's last 256). In `disk-pressure` mode, a pull, build, load,
   import, tag, or container or volume creation brings the next disk check
   forward (at most once a minute).
+- **Telemetry** (off by default; `telemetry.enabled`, `telemetry.retention`
+  90d, at least 1d): `orca daemon` appends each recorded run and mount, and
+  after a cycle at most an hourly storage snapshot (disk, images,
+  containers, volumes, build cache, logs, each volume's and log's size), to
+  monthly `telemetry-uses-*.jsonl` and `telemetry-snapshots-*.jsonl` files
+  in the history directory, and removes the months past the retention.
+  JSON lines, no database, nothing new to install.
+- **`orca history`** (`--days 30`, `--json`): storage then and now, change
+  and change per day; the volumes and logs that grew; the images and
+  volumes used most, how often and how regularly.
+- While telemetry is enabled: `orca logs` and `orca report` measure an
+  unlimited log's growth per day from the snapshots (`1MB (measured)`, over
+  at least a day since it last shrank) instead of averaging it since the
+  container was created; and the heat model keeps an image or volume used
+  regularly (3 uses or more, every `E` ≤ `gc.heat.cold`) at least WARM
+  until `2E` after its last use (`used every ~7 days (4 uses recorded),
+  next use due`). Both can only delay a deletion.
 - **Heat model**: every container, image, volume and build cache record
   gets a usage tier, HOT, WARM, COLD or ICE, from its age since last use
   (`gc.heat.hot` 1d, `.warm` 7d, `.cold` 90d), one tier warmer when reused
@@ -133,6 +150,10 @@ change CLI output and JSON fields.
   as root with large volumes, and no "volume inode counts not measured"
   warning without root. `orca volumes`, `orca inventory` and `orca report`
   still count them.
+- `orca report`'s 30-day log projection reads "at their measured or
+  average growth"; `orca logs`' warning for an unlimited log says
+  "measured by telemetry" when it is. `logs.Analyze` and
+  `report.Summarize` take the measured rates (nil: as before).
 
 ## [0.5.0] - 2026-12-25
 

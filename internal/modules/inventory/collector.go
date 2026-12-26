@@ -36,6 +36,9 @@ type Options struct {
 	SkipInodes bool
 	// Usage reads what orca daemon recorded (usage.json); nil: nothing.
 	Usage func() (usage.Memory, error)
+	// Intervals reads how regularly the images and volumes of the daemon
+	// with this ID were used (telemetry); nil: unknown.
+	Intervals func(daemon string) (images, volumes map[string]usage.Interval, err error)
 }
 
 // Collector produces inventory snapshots.
@@ -142,6 +145,9 @@ func (c *Collector) collectOnce(ctx context.Context) (Inventory, error) {
 	inv.Volumes = c.volumes(ctx, rawVolumes, volumeUsage, inv.Containers, info.Local(), w)
 	if c.opts.Usage != nil {
 		c.applyUsage(info.ID, &inv, w)
+	}
+	if c.opts.Intervals != nil {
+		c.applyIntervals(info.ID, &inv, w)
 	}
 	inv.BindMounts = bindMounts(inv.Containers)
 	for _, r := range cache {
@@ -369,6 +375,21 @@ func (c *Collector) applyUsage(daemon string, inv *Inventory, w *warnings) {
 		v := &inv.Volumes[i]
 		v.Usage = mem.Volumes[v.Name]
 		v.LastUsed = latest(v.LastUsed, v.Usage.LastUsed)
+	}
+}
+
+// applyIntervals adds how regularly images and volumes were used.
+func (c *Collector) applyIntervals(daemon string, inv *Inventory, w *warnings) {
+	images, volumes, err := c.opts.Intervals(daemon)
+	if err != nil {
+		w.add(fmt.Sprintf("telemetry not read: %v", err))
+		return
+	}
+	for i := range inv.Images {
+		inv.Images[i].Interval = images[inv.Images[i].ID]
+	}
+	for i := range inv.Volumes {
+		inv.Volumes[i].Interval = volumes[inv.Volumes[i].Name]
 	}
 }
 

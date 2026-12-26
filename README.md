@@ -94,6 +94,7 @@ orca daemon                             # GC on a schedule (scheduler: in the co
 orca metrics                            # orca_storage_bytes, orca_reclaimable_bytes{class="safe"}, ...: one "name value" per line
 orca metrics --json | jq .storage_bytes # the same for scripts; orca daemon also rewrites <history dir>/metrics.txt each cycle
 orca report                             # what Docker uses and what could be reclaimed
+orca history                            # storage growth and usage over the last 30 days (telemetry.enabled, recorded by orca daemon)
 orca projects                           # the same per project (com.orca.project or Compose), largest first
 orca projects medical-saas              # one project: storage, reclaimable, what it shares, its resources
 orca projects --set project_accounting=logical   # split shared layers and volumes between projects

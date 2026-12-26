@@ -46,7 +46,7 @@ func TestRecordReadTrim(t *testing.T) {
 	nov := time.Date(2026, 11, 30, 23, 0, 0, 0, time.UTC)
 	for _, u := range []Use{
 		{Time: hours(1), Daemon: "d1", Kind: "image", ID: "i"},
-		{Time: nov, Daemon: "d1", Kind: "volume", ID: "v"}, // written after, an older month
+		{Time: nov.In(time.FixedZone("UTC+1", 3600)), Daemon: "d1", Kind: "volume", ID: "v"}, // written after, an older month (in UTC)
 		{Time: hours(2), Daemon: "d2", Kind: "image", ID: "other"},
 		{Time: hours(0), Daemon: "d1", Kind: "image", ID: "early"}, // out of order in its file
 	} {
@@ -134,7 +134,7 @@ func TestLogRates(t *testing.T) {
 		return s
 	}
 	snaps := []Snapshot{
-		snap(0, map[string]int64{"steady": 1000, "rotated": 5000, "young": 0}),
+		snap(0, map[string]int64{"steady": 1000, "rotated": 5000, "young": 0, "cut": 800}),
 		snap(24, map[string]int64{"steady": 2000, "rotated": 100}),
 		snap(36, map[string]int64{"steady": 2500, "rotated": 600, "young": 10, "cut": 900}),
 	}
@@ -165,6 +165,7 @@ func TestSummarize(t *testing.T) {
 		{Time: hours(2), Kind: "volume", ID: "db", Name: "db"},
 		{Time: hours(3), Kind: "image", ID: "sha256:a", Name: "app:2"},
 		{Time: hours(7), Kind: "image", ID: "sha256:a"},
+		{Time: hours(9), Kind: "volume", ID: "db", Name: "db"},
 	}
 	s := Summarize(snaps, uses)
 	if s.Snapshots != 2 || s.From != hours(0) || s.To != hours(24) || s.First.DiskUsed != 100 || s.Last.Images != 12 ||
@@ -180,7 +181,7 @@ func TestSummarize(t *testing.T) {
 		t.Errorf("logs %+v", s.Logs)
 	}
 	if len(s.Uses) != 2 || s.Uses[0] != (UseTotal{Kind: "image", ID: "sha256:a", Name: "app:2", Uses: 3, Last: hours(7), Every: 2 * time.Hour}) ||
-		s.Uses[1] != (UseTotal{Kind: "volume", ID: "db", Name: "db", Uses: 1, Last: hours(2)}) {
+		s.Uses[1] != (UseTotal{Kind: "volume", ID: "db", Name: "db", Uses: 2, Last: hours(9)}) { // two uses: no interval
 		t.Errorf("uses %+v", s.Uses)
 	}
 	if e := Summarize(nil, nil); e.Snapshots != 0 || e.Volumes == nil || e.Uses == nil {

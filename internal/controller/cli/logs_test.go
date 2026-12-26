@@ -106,7 +106,7 @@ func TestLogWarnings(t *testing.T) {
 func TestReportLogProjection(t *testing.T) {
 	var b strings.Builder
 	writeExplorer(&b, report.Report{Logs: report.Logs{Projected30: 13_500_000_000}}, "", explorerExtras{})
-	if !strings.Contains(b.String(), "In 30 days:       13.5GB for the unlimited logs, at their average growth (orca logs)") {
+	if !strings.Contains(b.String(), "In 30 days:       13.5GB for the unlimited logs, at their measured or average growth (orca logs)") {
 		t.Errorf("explorer:\n%s", b.String())
 	}
 	b.Reset()

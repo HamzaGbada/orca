@@ -944,3 +944,111 @@ steps 101 and 102 (not committed yet).
 
 - Step 104 (07 §10): the optional telemetry store (SQLite); it can import
   `usage.json`.
+
+## Part 14: telemetry store, `orca history` (step 104) (2026-12-26)
+
+Released version at the time: v0.5.0; under `[Unreleased]`, alongside
+steps 101 to 103 (steps up to 103 committed by the user; this one not).
+
+### Decisions (asked before implementing)
+
+- **Backend: JSON lines files, not SQLite.** Measured: the pure-Go SQLite
+  driver (releases are built with `CGO_ENABLED=0`) adds about 4.7 MB to the
+  stripped binary, and its current version needs Go 1.26 (Orca: 1.25).
+  Orca stays light, so monthly `.jsonl` files in the history directory,
+  appended to through `jsonl.Dir`, as the audit logs are.
+- **What is recorded**: storage snapshots and usage events only, not the
+  guide's whole schema (resources, layers, gc_cycles...): the audit logs
+  already keep the GC cycles and actions, and the rest is what a fresh scan
+  gives.
+- **Consumers**: a new `orca history` command, measured log growth in
+  `orca logs` / `orca report`, and time between uses in the heat model.
+- **Off by default**, 90 days of retention.
+
+### What was implemented
+
+- `internal/modules/telemetry` (new): `Settings` (`enabled`, `retention`,
+  at least 1d), `Use`, `Snapshot` (`NewSnapshot(inv)`: disk, the five
+  storage totals, each volume's and log's size where measured), `Recorder`
+  (`Use`, `Snapshot` at most `SnapshotEvery` = hourly), monthly files
+  `telemetry-uses-YYYY-MM.jsonl` / `telemetry-snapshots-YYYY-MM.jsonl`
+  (UTC months), `Trim` (removes months ended before now − retention),
+  `ReadUses` / `ReadSnapshots` (by daemon and time, skipping months before
+  the window and unreadable lines, sorted by time); `Intervals` (median gap
+  between uses, from `MinUses` = 3), `LogRates` (from the first snapshot
+  after the log last shrank, over at least `MinSpan` = 1 day),
+  `Summarize` (then/now, growing volumes and logs, most used).
+- `jsonl.Dir.Append`, `Remove`; `duration.Approx` (`Ago` uses it).
+- `usage.Watcher.OnUse(usage.Use)` with the daemon ID; `usage.Interval`.
+- inventory: `Options.Intervals`, `Image.Interval`, `Volume.Interval`
+  ("telemetry not read" warning on error).
+- gc heat rule 4: used every `E` ≤ `gc.heat.cold`, last use within `2E`:
+  at least WARM ("used every ~7 days (4 uses recorded), next use due").
+- logs: `Analyze(inv, now, measured)`, `Entry.Measured`; report:
+  `Summarize(inv, measured)`.
+- config: `telemetry:` section; `configs/example.yaml`.
+- cli: `orca history` (`--days`, `--json`), `measuredLogRates` (only when
+  enabled), `orca logs` `(measured)` and "measured by telemetry";
+  `orca daemon`: when enabled, `OnUse` → `Recorder.Use`, after each cycle
+  a snapshot and `Trim`, `telemetry=` logged at start.
+- bootstrap: `Services.Telemetry`, `TelemetryStore` (the history
+  directory); both collectors read intervals only when enabled.
+
+### Found while testing
+
+- The smoke test showed heat changing with `telemetry.enabled: false`:
+  intervals were read whenever files existed, and files from an earlier
+  enabled period are never trimmed while disabled. Now heat and log growth
+  read telemetry only while it is enabled; `orca history` still shows old
+  files.
+
+### Tests
+
+- `TestDirAppendRemove`, `TestApprox`, `TestParseTelemetry`,
+  `TestNewSnapshot`, `TestRecordReadTrim` (UTC months, hourly limit, trim
+  boundaries, failing store, daemon and time filters, order),
+  `TestIntervals`, `TestLogRates` (rotation, shrink since the last
+  snapshot, unknown size, one day exactly), `TestSummarize`,
+  `TestGrownOrder`, `TestCollectAppliesIntervals`, `TestHeatRegularUse`,
+  `TestAnalyzeMeasured`, `TestHandle` (uses told with the daemon).
+- cli: `TestHistoryCommand` (tables, another daemon's snapshot ignored,
+  `--json --days 1`, empty with telemetry on and off, `--days 0`),
+  `TestHistoryRowsCapped`, `TestHistoryEdges` (no daemon clock, disk not
+  measured at the end, a long name), `TestHistoryUnreadable`,
+  `TestMeasuredLogRates`, `TestLogsAndReportUseMeasuredGrowth` (a local
+  daemon with measured logs: `orca logs` and `orca report` end to end),
+  `TestDaemonRecordsTelemetry` (a run and one snapshot recorded over
+  several cycles, an old month removed and logged; nothing when off).
+- Integration: `TestUsageWatcherOnRealDocker` checks the uses told (the
+  real daemon ID, the image as named).
+- Smoke test, read-only, scratch files in a temporary state directory
+  naming the host's daemon: `orca history` showed the storage table, a
+  growing volume and log, `helix-pyqtgraph-3596:stage4` used 8 times
+  `every ~6 hours`; `docker-gate:latest` (62 days old, 4 weekly uses, last
+  10 days ago, one run in `usage.json`) went from COLD to WARM ("used every
+  ~7 days (4 uses recorded), next use due") with telemetry on, COLD with it
+  off. Log sizes need root, so measured log growth was checked by the end
+  to end test instead. Scratch files removed; no daemon was run.
+- Mutations: 54. 51 caught, after closing gaps (local-time months, a log
+  shrinking since the last snapshot, an interval from two uses, telemetry
+  read while off, measured rates unused by `orca logs` / `orca report`,
+  the `orca history` fallbacks) and redoing those that only broke the
+  build; the 3 others showed redundant code, removed: a never-used check
+  in heat rule 4 (never used is far older than `2E`), a zero-span branch
+  (a grown item spans two snapshots, an hour apart at least), and a
+  measured-size filter `LogRates` already applies.
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite (169 s); no `orca-it-*`
+  resource and no new dangling volume left.
+
+### Docs
+
+- `docs/gc-planning.md` §6 (heat rule 4), new §14 (telemetry), command
+  list; `configs/example.yaml` (`telemetry:`); README (`orca history`);
+  CHANGELOG (Added, Changed).
+
+### Next
+
+- Step 105 (07 §11): `orca daemon`: scheduler, disk-pressure triggers,
+  concurrency lock, daemon-specific safety limits, Safety Level 1 by
+  default (much of it exists since Sprint 3: check what is left).

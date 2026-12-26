@@ -4,15 +4,18 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/HamzaGbada/orca/internal/drivers/docker/dockertest"
+	"github.com/HamzaGbada/orca/internal/drivers/jsonl"
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
 	"github.com/HamzaGbada/orca/internal/modules/pressure"
 	"github.com/HamzaGbada/orca/internal/modules/scheduler"
+	"github.com/HamzaGbada/orca/internal/modules/telemetry"
 	usagerec "github.com/HamzaGbada/orca/internal/modules/usage"
 )
 
@@ -186,5 +189,64 @@ func TestDaemonDiskPressureStart(t *testing.T) {
 	if code := Run(ctx, []string{"daemon"}, strings.NewReader(""), &out, &errOut, withScheduler(c)); code != exitOK ||
 		!strings.Contains(errOut.String(), `mode=disk-pressure safety_level=1 config=/etc/orca/config.yaml interval=15m0s warning=70`) {
 		t.Errorf("exit %d\n%s", code, errOut.String())
+	}
+}
+
+// Telemetry enabled: the daemon records each use and a snapshot after a
+// cycle, and removes the months past the retention; disabled: nothing.
+func TestDaemonRecordsTelemetry(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		analysis := scheduler.Config{Enabled: true, Level: scheduler.AnalysisOnly, Mode: scheduler.Daily, At: scheduler.Clock{Hour: 3}, Interval: time.Minute}
+		var written []string
+		connect, d := mockDocker(t, analysis, &written, nil)
+		store := jsonl.Dir(t.TempDir())
+		if err := store.Append("telemetry-uses-2000-01.jsonl", []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+		withTelemetry := func(ctx context.Context, o Options) (*Services, error) {
+			s, err := connect(ctx, o)
+			s.Telemetry, s.TelemetryStore = telemetry.Settings{Enabled: enabled, Retention: telemetry.DefaultRetention}, store
+			return s, err
+		}
+		old := schedule
+		schedule = func(ctx context.Context, _ scheduler.Config, _ func() time.Time, _ func(context.Context, time.Duration, <-chan struct{}) scheduler.Nap,
+			_ <-chan struct{}, cycle func(context.Context) error, _ func(time.Time)) error {
+			d.Emit(engine.Event{Type: "container", Action: "start", ActorID: "c-old", Time: time.Now().Add(50 * time.Millisecond),
+				Attributes: map[string]string{"image": "app:1"}})
+			for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				if err := cycle(ctx); err != nil {
+					return err
+				}
+				if uses, _ := telemetry.ReadUses(store, "dockertest", time.Time{}); len(uses) > 0 {
+					break
+				}
+			}
+			return nil
+		}
+		var out, errOut bytes.Buffer
+		code := Run(context.Background(), []string{"daemon"}, nil, &out, &errOut, withTelemetry)
+		schedule = old
+		if code != exitOK {
+			t.Fatalf("exit %d: %s", code, errOut.String())
+		}
+		uses, _ := telemetry.ReadUses(store, "dockertest", time.Time{})
+		snaps, _ := telemetry.ReadSnapshots(store, "dockertest", time.Time{})
+		names, _ := store.Names()
+		if !enabled {
+			if len(names) != 1 || !strings.Contains(errOut.String(), "telemetry=false") {
+				t.Errorf("disabled, yet wrote %v\n%s", names, errOut.String())
+			}
+			continue
+		}
+		if len(uses) != 1 || uses[0] != (telemetry.Use{Time: uses[0].Time, Daemon: "dockertest", Kind: "image", ID: "sha256:img", Name: "app:1"}) {
+			t.Errorf("uses %+v", uses)
+		}
+		if len(snaps) != 1 || snaps[0].Images != 300 { // more cycles, one snapshot an hour
+			t.Errorf("snapshots %+v", snaps)
+		}
+		if slices.Contains(names, "telemetry-uses-2000-01.jsonl") || !strings.Contains(errOut.String(), `msg="old telemetry removed" file=telemetry-uses-2000-01.jsonl`) ||
+			!strings.Contains(errOut.String(), "telemetry=true") {
+			t.Errorf("files %v\n%s", names, errOut.String())
+		}
 	}
 }

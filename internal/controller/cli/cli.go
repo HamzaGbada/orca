@@ -30,6 +30,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/recommend"
 	"github.com/HamzaGbada/orca/internal/modules/scheduler"
 	"github.com/HamzaGbada/orca/internal/modules/storage"
+	"github.com/HamzaGbada/orca/internal/modules/telemetry"
 	usagerec "github.com/HamzaGbada/orca/internal/modules/usage"
 )
 
@@ -71,6 +72,10 @@ type Services struct {
 	// usage file at UsageFile; wake, when not nil, gets early disk checks.
 	NewWatcher func(log *slog.Logger, wake chan<- struct{}) *usagerec.Watcher
 	UsageFile  string
+	// Telemetry is orca daemon's history settings; TelemetryStore, where
+	// it is kept (nil: none).
+	Telemetry      telemetry.Settings
+	TelemetryStore telemetry.Store
 	// Scheduler is when orca daemon runs GC; Disk, the pressure thresholds.
 	Scheduler scheduler.Config
 	Disk      pressure.Thresholds
@@ -160,6 +165,7 @@ var commands = []command{
 	{name: "projects", summary: "Show storage and reclaimable space per project; one project's details with a name", flags: projectsCmd,
 		args: []string{"<project>"}, optional: true},
 	{name: "logs", summary: "Analyse container logs: size, rotation, growth; --rotation prints a rotation setup (never truncates)", flags: logsCmd},
+	{name: "history", summary: "Show storage growth and usage over time, from telemetry (telemetry.enabled, recorded by orca daemon)", flags: historyCmd},
 	{name: "recommend", summary: "Recommend volumes for data in containers' writable layers (never moves data)", flags: recommendCmd},
 	{name: "plan", summary: "Show the GC plan: what could be reclaimed and why (dry-run)", flags: planCmd},
 	{name: "plan diff", summary: "Compare two saved plans (orca plan --json > file, or orca gc --plan)", flags: planDiffCmd,

@@ -12,6 +12,8 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/inventory"
 	"github.com/HamzaGbada/orca/internal/modules/scheduler"
+	"github.com/HamzaGbada/orca/internal/modules/telemetry"
+	usagerec "github.com/HamzaGbada/orca/internal/modules/usage"
 )
 
 // daemonCmd is orca daemon (S3-022): GC on the configured schedule, at
@@ -37,6 +39,17 @@ func daemonCmd(*flag.FlagSet) func(context.Context, *env) error {
 			wake = make(chan struct{}, 1)
 		}
 		w := e.svc.NewWatcher(log, wake)
+		// Telemetry, when enabled: each use, and a snapshot after a cycle
+		// (at most hourly); months past the retention are removed.
+		var rec *telemetry.Recorder
+		if e.svc.Telemetry.Enabled {
+			rec = telemetry.NewRecorder(e.svc.TelemetryStore)
+			w.OnUse = func(u usagerec.Use) {
+				if err := rec.Use(telemetry.Use{Time: u.Time, Daemon: u.Daemon, Kind: u.Kind, ID: u.ID, Name: u.Name}); err != nil {
+					log.Warn("telemetry not recorded", "error", err)
+				}
+			}
+		}
 		save := func() {
 			if err := w.Save(); err != nil {
 				log.Warn("usage not saved", "file", e.svc.UsageFile, "error", err)
@@ -99,6 +112,9 @@ func daemonCmd(*flag.FlagSet) func(context.Context, *env) error {
 			if last != nil {
 				writeMetricsFile(e, log, last)
 				w.Prune(present(last.Inventory()))
+				if rec != nil {
+					record(e, log, rec, last.Inventory())
+				}
 			}
 			return nil
 		}
@@ -111,7 +127,7 @@ func daemonCmd(*flag.FlagSet) func(context.Context, *env) error {
 		case scheduler.DiskPressure:
 			attrs = append(attrs, "interval", c.Interval.String(), "warning", e.svc.Disk.Warning)
 		}
-		attrs = append(attrs, "metrics_file", e.svc.MetricsFile, "usage_file", e.svc.UsageFile)
+		attrs = append(attrs, "metrics_file", e.svc.MetricsFile, "usage_file", e.svc.UsageFile, "telemetry", e.svc.Telemetry.Enabled)
 		log.Info("orca daemon started", attrs...)
 		next := func(at time.Time) { log.Info("next gc", "at", at.Format(time.RFC3339)) }
 		if c.Mode == scheduler.DiskPressure {
@@ -140,4 +156,20 @@ func present(inv inventory.Inventory) (images, volumes map[string]bool, seen tim
 		volumes[v.Name] = true
 	}
 	return images, volumes, inv.DaemonTime
+}
+
+// record writes a telemetry snapshot of inv (at most hourly) and removes
+// the months past the retention. Failing is logged, never fatal.
+func record(e *env, log *slog.Logger, rec *telemetry.Recorder, inv inventory.Inventory) {
+	s := telemetry.NewSnapshot(inv)
+	if _, err := rec.Snapshot(s); err != nil {
+		log.Warn("telemetry not recorded", "error", err)
+	}
+	removed, err := telemetry.Trim(e.svc.TelemetryStore, s.Time, e.svc.Telemetry.Retention)
+	if err != nil {
+		log.Warn("old telemetry not removed", "error", err)
+	}
+	for _, name := range removed {
+		log.Info("old telemetry removed", "file", name)
+	}
 }
