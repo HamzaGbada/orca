@@ -712,3 +712,19 @@ func TestParseHeat(t *testing.T) {
 		t.Errorf("warm past cold: %v", err)
 	}
 }
+
+func TestParseTelemetry(t *testing.T) {
+	if cfg, err := Parse(nil); err != nil || cfg.Telemetry.Enabled || cfg.Telemetry.Retention != 90*duration.Day {
+		t.Errorf("default %+v %v", cfg.Telemetry, err)
+	}
+	cfg, err := Parse([]byte("telemetry: {enabled: true, retention: 30d}\n"))
+	if err != nil || !cfg.Telemetry.Enabled || cfg.Telemetry.Retention != 30*duration.Day {
+		t.Errorf("%+v %v", cfg.Telemetry, err)
+	}
+	if _, err := Parse([]byte("telemetry: {retention: 1d}\n")); err != nil {
+		t.Errorf("1d: %v", err)
+	}
+	if _, err := Parse([]byte("telemetry: {retention: 23h}\n")); err == nil || err.Error() != "telemetry.retention (23h) must be at least 1d" {
+		t.Errorf("23h: %v", err)
+	}
+}

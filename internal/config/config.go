@@ -31,6 +31,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/logs"
 	"github.com/HamzaGbada/orca/internal/modules/pressure"
 	"github.com/HamzaGbada/orca/internal/modules/scheduler"
+	"github.com/HamzaGbada/orca/internal/modules/telemetry"
 	"github.com/HamzaGbada/orca/internal/modules/volumes"
 	"github.com/HamzaGbada/orca/internal/shared/duration"
 )
@@ -84,6 +85,8 @@ type Config struct {
 	// LogRotation is the rotation orca logs --config suggests
 	// (logs.rotation).
 	LogRotation logs.Rotation
+	// Telemetry is orca daemon's history (telemetry).
+	Telemetry telemetry.Settings
 }
 
 // Host is a named Docker daemon.
@@ -115,6 +118,7 @@ func Default() Config {
 		Scheduler: scheduler.Default,
 
 		ProjectAccounting: accounting.DefaultMode,
+		Telemetry:         telemetry.DefaultSettings,
 	}
 }
 
@@ -209,6 +213,10 @@ type file struct {
 		WritableLayerLarge *size `yaml:"writable_layer_large"`
 		CoWFileLarge       *size `yaml:"cow_file_large"`
 	} `yaml:"recommend"`
+	Telemetry *struct {
+		Enabled   *bool `yaml:"enabled"`
+		Retention *dur  `yaml:"retention"`
+	} `yaml:"telemetry"`
 }
 
 // typeRule is the deletion rule of one resource type (gc.<type>,
@@ -421,6 +429,10 @@ func Parse(data []byte) (Config, error) {
 		setIf(&cfg.LargeWritableLayer, (*int64)(r.WritableLayerLarge))
 		setIf(&cfg.CoWFileLarge, (*int64)(r.CoWFileLarge))
 	}
+	if t := f.Telemetry; t != nil {
+		setIf(&cfg.Telemetry.Enabled, t.Enabled)
+		setIf(&cfg.Telemetry.Retention, (*time.Duration)(t.Retention))
+	}
 	if v := f.Volumes; v != nil {
 		setIf(&cfg.Volumes.ProtectedPaths, v.ProtectedPaths)
 		setIf(&cfg.Volumes.ProtectedPatterns, v.ProtectedPatterns)
@@ -453,6 +465,9 @@ func Parse(data []byte) (Config, error) {
 		return Config{}, fmt.Errorf("recommend.cow_file_large must be positive")
 	}
 	if err := cfg.LogRotation.Validate(); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.Telemetry.Validate(); err != nil {
 		return Config{}, err
 	}
 	if err := cfg.Volumes.Validate(); err != nil {

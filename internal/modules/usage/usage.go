@@ -24,6 +24,13 @@ type Record struct {
 	Uses int `json:"uses"`
 }
 
+// Interval is how regularly a resource is used, from the uses telemetry
+// recorded: the median time between them.
+type Interval struct {
+	Every time.Duration
+	Uses  int
+}
+
 // Memory is what orca daemon recorded. Times are on the Docker daemon's
 // clock.
 type Memory struct {

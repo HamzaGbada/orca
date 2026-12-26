@@ -120,6 +120,29 @@ func (d Dir) Replace(name string, data []byte) error {
 	return err
 }
 
+// Append adds one record (one line, without its newline) at the end of the
+// file name, created (mode 0600) if missing. It takes no lock: one writer
+// at a time, as orca daemon's telemetry.
+func (d Dir) Append(name string, record []byte) error {
+	if err := os.MkdirAll(string(d), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(string(d), name), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(record, '\n'))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// Remove deletes the file name.
+func (d Dir) Remove(name string) error {
+	return os.Remove(filepath.Join(string(d), name))
+}
+
 // Lock holds the file name (created empty if missing) with an flock.
 func (d Dir) Lock(name string) (io.Closer, error) {
 	if err := os.MkdirAll(string(d), 0o700); err != nil {

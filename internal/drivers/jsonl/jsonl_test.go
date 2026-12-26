@@ -237,3 +237,28 @@ func TestDirReplace(t *testing.T) {
 		t.Errorf("files left %v: no temporary file may stay", names)
 	}
 }
+
+func TestDirAppendRemove(t *testing.T) {
+	d := Dir(filepath.Join(t.TempDir(), "history"))
+	for _, rec := range []string{`{"a":1}`, `{"a":2}`} {
+		if err := d.Append("t.jsonl", []byte(rec)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recs, err := d.Read("t.jsonl")
+	if err != nil || len(recs) != 2 || string(recs[1]) != `{"a":2}` {
+		t.Fatalf("%q %v", recs, err)
+	}
+	if st, err := os.Stat(filepath.Join(string(d), "t.jsonl")); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v %v", st.Mode(), err)
+	}
+	if err := d.Remove("t.jsonl"); err != nil {
+		t.Fatal(err)
+	}
+	if names, _ := d.Names(); len(names) != 0 {
+		t.Errorf("left %v", names)
+	}
+	if err := Dir("/proc/orca-nowhere").Append("t.jsonl", nil); err == nil {
+		t.Error("no error for an unwritable directory")
+	}
+}

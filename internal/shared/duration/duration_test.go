@@ -36,3 +36,14 @@ func TestFormatAndAgo(t *testing.T) {
 		}
 	}
 }
+
+func TestApprox(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		59 * time.Second: "under a minute", time.Minute: "1 minute", 59 * time.Minute: "59 minutes",
+		time.Hour: "1 hour", 47 * time.Hour: "1 day", 23 * time.Hour: "23 hours", 3 * Day: "3 days",
+	} {
+		if got := Approx(d); got != want {
+			t.Errorf("Approx(%v) = %q, want %q", d, got, want)
+		}
+	}
+}

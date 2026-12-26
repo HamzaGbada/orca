@@ -66,6 +66,10 @@ func TestHandle(t *testing.T) {
 	var f files
 	wake := make(chan struct{}, 1)
 	w := NewWatcher(d, Memory{}, f.save, quiet(), wake)
+	var told []string
+	w.OnUse = func(kind, id, name string, t time.Time) {
+		told = append(told, kind+" "+id[:min(len(id), 9)]+" "+name+" "+t.Format("04"))
+	}
 	ctx := context.Background()
 	for _, e := range []engine.Event{
 		ev("container", "create", "named", 1, "image", "web:1"), // early disk check
@@ -89,6 +93,10 @@ func TestHandle(t *testing.T) {
 	case <-wake:
 	default:
 		t.Error("container create asked for no disk check")
+	}
+	wantTold := "image sha256:aa web:1 02|volume data data 02|image sha256:bb sha256:" + strings.Repeat("b", 64) + " 07|image sha256:cc sha256:cc 07|volume data data 09"
+	if strings.Join(told, "|") != wantTold {
+		t.Errorf("told\n%s\nwant\n%s", strings.Join(told, "|"), wantTold)
 	}
 	if err := w.Save(); err != nil {
 		t.Fatal(err)

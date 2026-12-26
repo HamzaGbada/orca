@@ -34,6 +34,11 @@ type Watcher struct {
 	wake  chan<- struct{} // nil: no early disk checks
 	retry time.Duration   // before watching a lost stream again
 
+	// OnUse, when set before Run, is told of each use recorded: kind
+	// "image" (a container start; name is the image as the container
+	// names it) or "volume" (a mount).
+	OnUse func(kind, id, name string, t time.Time)
+
 	mu     sync.Mutex
 	mem    Memory
 	images map[string]string // container ID -> image ID, from its events
@@ -140,6 +145,7 @@ func (w *Watcher) handle(ctx context.Context, ev engine.Event) {
 		if image != "" {
 			use(w.mem.Images, image, ev.Time)
 			w.images[ev.ActorID] = image
+			w.told("image", image, ev.Attributes["image"], ev.Time)
 		}
 	case "container die":
 		if image != "" {
@@ -149,6 +155,7 @@ func (w *Watcher) handle(ctx context.Context, ev engine.Event) {
 		delete(w.images, ev.ActorID)
 	case "volume mount":
 		use(w.mem.Volumes, ev.ActorID, ev.Time)
+		w.told("volume", ev.ActorID, ev.ActorID, ev.Time)
 	case "volume unmount":
 		touch(w.mem.Volumes, ev.ActorID, ev.Time)
 	case "image delete":
@@ -173,6 +180,12 @@ func (w *Watcher) imageOf(ctx context.Context, ev engine.Event) string {
 		return ""
 	}
 	return d.ImageID
+}
+
+func (w *Watcher) told(kind, id, name string, t time.Time) {
+	if w.OnUse != nil {
+		w.OnUse(kind, id, name, t)
+	}
 }
 
 func (w *Watcher) poke() {

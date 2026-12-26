@@ -60,15 +60,24 @@ func Format(d time.Duration) string {
 // on its inputs.
 func Ago(now, t time.Time) string {
 	d := now.Sub(t)
+	if d < time.Minute {
+		return "just now"
+	}
+	return Approx(d) + " ago"
+}
+
+// Approx renders d in its largest whole unit: "3 days", "5 hours",
+// "1 minute"; "under a minute" below that.
+func Approx(d time.Duration) string {
 	switch {
 	case d < time.Minute:
-		return "just now"
+		return "under a minute"
 	case d < time.Hour:
-		return plural(int(d/time.Minute), "minute") + " ago"
+		return plural(int(d/time.Minute), "minute")
 	case d < Day:
-		return plural(int(d/time.Hour), "hour") + " ago"
+		return plural(int(d/time.Hour), "hour")
 	default:
-		return plural(int(d/Day), "day") + " ago"
+		return plural(int(d/Day), "day")
 	}
 }
 
