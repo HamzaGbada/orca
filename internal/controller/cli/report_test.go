@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/HamzaGbada/orca/internal/extensions/fsmeasure"
+	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/pressure"
 	"github.com/HamzaGbada/orca/internal/modules/report"
 	"github.com/HamzaGbada/orca/internal/modules/volumes"
@@ -22,7 +23,7 @@ func TestReportRendering(t *testing.T) {
 	}
 
 	var full, summary strings.Builder
-	writeExplorer(&full, r, "", 0, nil)
+	writeExplorer(&full, r, "", explorerExtras{})
 	writeSummary(&summary, r)
 
 	for _, want := range []string{
@@ -49,7 +50,7 @@ func TestReportRendering(t *testing.T) {
 
 	r.Disk = nil
 	full.Reset()
-	writeExplorer(&full, r, "/etc/orca.yaml", 2, nil)
+	writeExplorer(&full, r, "/etc/orca.yaml", explorerExtras{largeLayers: 2})
 	if !strings.Contains(full.String(), "Disk usage:       not measured") || !strings.Contains(full.String(), "/etc/orca.yaml") {
 		t.Errorf("unmeasured disk / config source not rendered:\n%s", full.String())
 	}
@@ -60,7 +61,7 @@ func TestReportRendering(t *testing.T) {
 
 func fullWithout(r report.Report) string {
 	var b strings.Builder
-	writeExplorer(&b, r, "", 0, nil)
+	writeExplorer(&b, r, "", explorerExtras{})
 	return b.String()
 }
 
@@ -86,13 +87,26 @@ func TestVolumeTypesRendering(t *testing.T) {
 	}
 
 	b.Reset()
-	writeExplorer(&b, report.Report{Volumes: report.Volumes{ByType: types}}, "", 0, nil)
+	writeExplorer(&b, report.Report{Volumes: report.Volumes{ByType: types}}, "", explorerExtras{})
 	if !strings.Contains(b.String(), "By type:          3 anonymous, 1 named, 4 bind (orca volumes)") {
 		t.Errorf("explorer:\n%s", b.String())
 	}
 	b.Reset()
-	writeExplorer(&b, report.Report{}, "", 0, nil)
+	writeExplorer(&b, report.Report{}, "", explorerExtras{})
 	if strings.Contains(b.String(), "By type") {
 		t.Errorf("no volumes, yet a by-type row:\n%s", b.String())
+	}
+}
+
+func TestReportHeat(t *testing.T) {
+	var b strings.Builder
+	writeExplorer(&b, report.Report{}, "", explorerExtras{heat: []gc.HeatTotal{{Tier: gc.HeatHot, Count: 3}, {Tier: gc.HeatIce, Count: 9}}})
+	if !strings.Contains(b.String(), "USAGE\n  By heat:          3 HOT, 9 ICE (containers, images, volumes, build cache)\n") {
+		t.Errorf("explorer:\n%s", b.String())
+	}
+	b.Reset()
+	writeExplorer(&b, report.Report{}, "", explorerExtras{})
+	if strings.Contains(b.String(), "USAGE") {
+		t.Errorf("no heat, yet a USAGE section:\n%s", b.String())
 	}
 }

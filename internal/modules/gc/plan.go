@@ -94,6 +94,11 @@ type PolicyRef struct {
 	BuildCacheDeadAfter string            `json:"build_cache_dead_after"`
 	BuildCacheMaxAge    map[string]string `json:"build_cache_max_age,omitempty"`
 	BuildCachePriority  map[string]int    `json:"build_cache_priority,omitempty"`
+
+	// The heat tier boundaries (gc.heat).
+	HeatHot  string `json:"heat_hot"`
+	HeatWarm string `json:"heat_warm"`
+	HeatCold string `json:"heat_cold"`
 }
 
 // ProjectRef is a project policy as recorded in a plan.
@@ -166,6 +171,9 @@ type Candidate struct {
 	// class, dead records come before stale ones, then by priority.
 	Lifecycle     Stage `json:"lifecycle,omitempty"`
 	CachePriority int   `json:"cache_priority,omitempty"`
+	// Heat is the usage tier of a container, image, volume or build cache
+	// record; it weighs in the score (gc.weights.heat), never the class.
+	Heat Heat `json:"heat,omitempty"`
 	// RemoveFirst lists candidates that depend on this one and must be
 	// removed before it (e.g. the stopped container using an image).
 	RemoveFirst []string `json:"remove_first,omitempty"`
@@ -189,6 +197,7 @@ type ScoreBreakdown struct {
 	Age       float64 `json:"age"`
 	Activity  float64 `json:"activity"`
 	Ambiguity float64 `json:"ambiguity"`
+	Heat      float64 `json:"heat"`
 }
 
 // WriteJSON writes the plan as indented JSON.

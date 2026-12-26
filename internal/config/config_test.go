@@ -699,3 +699,16 @@ func TestParseLogRotation(t *testing.T) {
 		t.Errorf("invalid: %v", err)
 	}
 }
+
+func TestParseHeat(t *testing.T) {
+	cfg, err := Parse([]byte("gc:\n  heat: {hot: 2d, warm: 14d, cold: 180d}\n  weights: {heat: 0.5}\n"))
+	if err != nil || cfg.GC.HeatHot != 2*duration.Day || cfg.GC.HeatWarm != 14*duration.Day || cfg.GC.HeatCold != 180*duration.Day || cfg.GC.Weights.Heat != 0.5 {
+		t.Errorf("%v %v %v %v %v", cfg.GC.HeatHot, cfg.GC.HeatWarm, cfg.GC.HeatCold, cfg.GC.Weights.Heat, err)
+	}
+	if cfg, _ := Parse(nil); cfg.GC.HeatHot != gc.DefaultHeatHot || cfg.GC.Weights.Heat != 0.3 {
+		t.Errorf("defaults %v %v", cfg.GC.HeatHot, cfg.GC.Weights.Heat)
+	}
+	if _, err := Parse([]byte("gc:\n  heat: {warm: 100d}\n")); err == nil || !strings.HasPrefix(err.Error(), "gc.heat: hot (1d) < warm (100d) < cold (90d)") {
+		t.Errorf("warm past cold: %v", err)
+	}
+}

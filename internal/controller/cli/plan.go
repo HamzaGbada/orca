@@ -503,10 +503,13 @@ func writeExplanation(w io.Writer, x gc.Explanation, whyNot bool) {
 		return
 	}
 
+	if x.Heat != nil {
+		fmt.Fprintf(w, "\nHeat: %s (%s)\n", x.Heat.Tier, x.Heat.Reason)
+	}
 	if c != nil && c.ScoreBreakdown != nil {
 		b := c.ScoreBreakdown
 		fmt.Fprintf(w, "\nScore %.1f = reclaim %.1f × safety %.1f / 100\n", c.Score, c.ReclaimScore, c.SafetyScore)
-		fmt.Fprintf(w, "  reclaim: size %.3f, age %.3f\n", b.Reclaim, b.Age)
+		fmt.Fprintf(w, "  reclaim: size %.3f, age %.3f, heat %.3f\n", b.Reclaim, b.Age, b.Heat)
 		fmt.Fprintf(w, "  safety:  risk %d, project activity %.3f, ambiguity %.0f\n", c.Risk, b.Activity, b.Ambiguity)
 	}
 	if c != nil && c.Budget != nil {

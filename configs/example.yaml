@@ -84,6 +84,14 @@ gc:
     age: 0.3
     activity: 0.2
     ambiguity: 0.3
+    heat: 0.3                      # the heat tier: ICE candidates rank first; 0 to ignore
+  # Heat tiers by age since last use (else creation): HOT up to hot, WARM up
+  # to warm, COLD up to cold, ICE beyond. Reuse makes a resource one tier
+  # warmer, an active project at least WARM. Ranking only, never a class.
+  heat:
+    hot: 1d
+    warm: 7d
+    cold: 90d
   # Take the candidates of projects over their budget (projects.<name>.
   # max_storage) first, the most over budget first: within SAFE, then within
   # REVIEW, never changing a class. Off: budgets are only reported

@@ -87,12 +87,12 @@ func TestCacheCommand(t *testing.T) {
 
 func TestReportCacheLifecycle(t *testing.T) {
 	var b strings.Builder
-	writeExplorer(&b, report.Report{}, "", 0, []cacheTotal{{"dead", 2, 3500}, {"used", 1, 9000}})
+	writeExplorer(&b, report.Report{}, "", explorerExtras{stages: []cacheTotal{{"dead", 2, 3500}, {"used", 1, 9000}}})
 	if !strings.Contains(b.String(), "Lifecycle:        2 dead (3.5kB), 1 used (9kB) (orca cache)") {
 		t.Errorf("explorer:\n%s", b.String())
 	}
 	b.Reset()
-	writeExplorer(&b, report.Report{}, "", 0, nil)
+	writeExplorer(&b, report.Report{}, "", explorerExtras{})
 	if strings.Contains(b.String(), "Lifecycle") {
 		t.Errorf("no records, yet a lifecycle row:\n%s", b.String())
 	}

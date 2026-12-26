@@ -56,6 +56,16 @@ change CLI output and JSON fields.
   directories written most. It reads Docker's change list (`docker diff`,
   read-only, no root). `orca report` counts the containers with a large
   writable layer (`Large writable: N (orca recommend)`).
+- **Heat model**: every container, image, volume and build cache record
+  gets a usage tier, HOT, WARM, COLD or ICE, from its age since last use
+  (`gc.heat.hot` 1d, `.warm` 7d, `.cold` 90d), one tier warmer when reused
+  (build cache used twice, image or volume used by two containers), at
+  least WARM in a project active within `gc.heat.hot`. It is a new score
+  term on the reclaim side, `gc.weights.heat` (default 0.3; 0 ranks as
+  before): ICE candidates rank first. Classes never change. Plans carry
+  `heat`, a reason line and `score_breakdown.heat`, and record the
+  boundaries; `orca explain` shows the tier of any resource; `orca report`
+  adds `By heat`.
 - **`orca logs`** (and `--json`): each container's log driver, size,
   rotation (unlimited, max-size × max-file, not stored by Docker, none),
   average growth per day since the container was created, and its size in

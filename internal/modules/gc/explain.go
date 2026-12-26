@@ -37,6 +37,9 @@ type Explanation struct {
 	KeptBy *KeptBy `json:"kept_by,omitempty"`
 	// Notes add context, e.g. which images free a layer.
 	Notes []string `json:"notes,omitempty"`
+	// Heat is the usage tier of a container, image, volume or build cache
+	// record, kept or not.
+	Heat *HeatInfo `json:"heat,omitempty"`
 	// Selection is where a candidate stands in the deletion set, when one
 	// was computed.
 	Selection string `json:"selection,omitempty"`
@@ -131,6 +134,10 @@ func (a *Analysis) Explain(id string) (Explanation, error) {
 	}
 	e := Explanation{ID: id, Type: r.typ, Name: r.name, ResourceID: r.dockerID, Size: r.size, Roots: a.mark.roots[id],
 		Selection: a.SelectionStatus(id)}
+	if heated(r.typ) {
+		h := a.ix.heat(r, a.policy)
+		e.Heat = &h
+	}
 
 	if c := a.cands[id]; c != nil {
 		cc := *c

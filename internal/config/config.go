@@ -154,7 +154,13 @@ type file struct {
 			Age       *float64 `yaml:"age"`
 			Activity  *float64 `yaml:"activity"`
 			Ambiguity *float64 `yaml:"ambiguity"`
+			Heat      *float64 `yaml:"heat"`
 		} `yaml:"weights"`
+		Heat *struct {
+			Hot  *dur `yaml:"hot"`
+			Warm *dur `yaml:"warm"`
+			Cold *dur `yaml:"cold"`
+		} `yaml:"heat"`
 		MinScore    *float64 `yaml:"min_score"`
 		MaxDeletion *size    `yaml:"max_deletion"`
 		OnError     *string  `yaml:"on_error"`
@@ -466,6 +472,12 @@ func Parse(data []byte) (Config, error) {
 			setIf(&cfg.GC.Weights.Age, w.Age)
 			setIf(&cfg.GC.Weights.Activity, w.Activity)
 			setIf(&cfg.GC.Weights.Ambiguity, w.Ambiguity)
+			setIf(&cfg.GC.Weights.Heat, w.Heat)
+		}
+		if h := g.Heat; h != nil {
+			setIf(&cfg.GC.HeatHot, (*time.Duration)(h.Hot))
+			setIf(&cfg.GC.HeatWarm, (*time.Duration)(h.Warm))
+			setIf(&cfg.GC.HeatCold, (*time.Duration)(h.Cold))
 		}
 		if g.MinScore != nil {
 			cfg.GC.MinScore = g.MinScore

@@ -190,12 +190,14 @@ func TestPlanShowsSelection(t *testing.T) {
 
 func TestExplainShowsScoreParts(t *testing.T) {
 	c := gc.Candidate{Type: gc.Image, Name: "i:1", Class: gc.Safe, Score: 37.5, ReclaimScore: 75, SafetyScore: 50, Risk: 2,
-		ScoreBreakdown: &gc.ScoreBreakdown{Reclaim: 0.8, Age: 0.667, Activity: 0, Ambiguity: 0}}
+		ScoreBreakdown: &gc.ScoreBreakdown{Reclaim: 0.8, Age: 0.667, Activity: 0, Ambiguity: 0, Heat: 0.667}}
 	var b strings.Builder
-	writeExplanation(&b, gc.Explanation{Type: gc.Image, Name: "i:1", ResourceID: "i:1", Size: -1, Status: gc.StatusCandidate, Candidate: &c}, false)
+	writeExplanation(&b, gc.Explanation{Type: gc.Image, Name: "i:1", ResourceID: "i:1", Size: -1, Status: gc.StatusCandidate, Candidate: &c,
+		Heat: &gc.HeatInfo{Tier: gc.HeatCold, Reason: "created 40 days ago"}}, false)
 	for _, want := range []string{
 		"Score 37.5 = reclaim 75.0 × safety 50.0 / 100",
-		"reclaim: size 0.800, age 0.667",
+		"Heat: COLD (created 40 days ago)\n",
+		"reclaim: size 0.800, age 0.667, heat 0.667\n",
 		"safety:  risk 2, project activity 0.000, ambiguity 0",
 	} {
 		if !strings.Contains(b.String(), want) {

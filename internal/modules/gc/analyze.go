@@ -86,6 +86,11 @@ func (a *Analysis) classify(r *resource) *Candidate {
 	if r.typ == BuildCache {
 		c.Lifecycle, c.CachePriority = a.stages[r.dockerID].Stage, a.policy.CachePriority(r.cache.Type)
 	}
+	var heat HeatInfo
+	if heated(r.typ) {
+		heat = a.ix.heat(r, a.policy)
+		c.Heat = heat.Tier
+	}
 
 	// 1. EXTERNAL: not Docker-managed data, whatever else applies.
 	if r.typ == BindMount {
@@ -133,6 +138,9 @@ func (a *Analysis) classify(r *resource) *Candidate {
 		review = a.describeCache(r, c)
 	}
 	review = append(review, a.commonReview(r, c)...)
+	if heat.Tier != "" {
+		c.Reasons = append(c.Reasons, fmt.Sprintf("heat %s: %s", heat.Tier, heat.Reason))
+	}
 
 	c.Class = Safe
 	c.Summary = string(r.typ) + " not in use"
@@ -390,15 +398,16 @@ func (a *Analysis) score() {
 		if ambiguity(r) != "" || sizeUnknown(r) {
 			b.Ambiguity = 1
 		}
+		b.Heat = heatTerm(c.Heat)
 		c.Risk = risk(r, c, a.ix.inv.Host.ContainerdStore)
 		var reclaim float64
-		if w.Reclaim+w.Age > 0 {
-			reclaim = 100 * (w.Reclaim*b.Reclaim + w.Age*b.Age) / (w.Reclaim + w.Age)
+		if sum := w.Reclaim + w.Age + w.Heat; sum > 0 {
+			reclaim = 100 * (w.Reclaim*b.Reclaim + w.Age*b.Age + w.Heat*b.Heat) / sum
 		}
 		safety := 100 / float64(c.Risk) * max(0, 1-w.Activity*b.Activity) * max(0, 1-w.Ambiguity*b.Ambiguity)
 		c.ReclaimScore, c.SafetyScore = round1(reclaim), round1(safety)
 		c.Score = round1(c.ReclaimScore * c.SafetyScore / 100)
-		b = ScoreBreakdown{Reclaim: round3(b.Reclaim), Age: round3(b.Age), Activity: round3(b.Activity), Ambiguity: b.Ambiguity}
+		b = ScoreBreakdown{Reclaim: round3(b.Reclaim), Age: round3(b.Age), Activity: round3(b.Activity), Ambiguity: b.Ambiguity, Heat: round3(b.Heat)}
 		c.ScoreBreakdown = &b
 		c.Efficiency = math.Round(float64(c.ReclaimableSize) / float64(c.Risk))
 	}
@@ -467,6 +476,10 @@ func (a *Analysis) assemble(inv inventory.Inventory) Plan {
 			BuildCacheDeadAfter: duration.Format(a.policy.BuildCacheDeadAfter),
 			BuildCacheMaxAge:    formatDurations(a.policy.BuildCacheMaxAge),
 			BuildCachePriority:  a.policy.BuildCachePriority,
+
+			HeatHot:  duration.Format(a.policy.HeatHot),
+			HeatWarm: duration.Format(a.policy.HeatWarm),
+			HeatCold: duration.Format(a.policy.HeatCold),
 		},
 		LayerSizes: inv.LayerSizes,
 		Warnings:   append([]string{}, inv.Warnings...),

@@ -710,7 +710,71 @@ section of `orca report`.
 - `docs/storage-model.md` §12, `configs/example.yaml`, README, CHANGELOG
   (Added).
 
+## Part 11: heat model (step 101) (2026-12-26)
+
+Released version at the time: v0.5.0; under `[Unreleased]`. Steps 96-100
+were committed before this part.
+
+### What existed
+
+The score (Sprint 2): reclaim side = size and age, safety side = risk,
+project activity and ambiguity, weights in `gc.weights`. Last use for
+containers, images (through their containers), volumes and build cache;
+project last activity in the planner's index.
+
+### Decisions (made with the user)
+
+- **Recency + reuse + project**: age against `gc.heat.hot/warm/cold`
+  (1d, 7d, 90d); reused, one tier warmer (build cache used twice or more,
+  image or volume used by two containers or more); a project active within
+  the HOT window, at least WARM. Time between uses waits for telemetry.
+- **A new weighted term**, `gc.weights.heat` 0.3, on the reclaim side
+  (HOT 0, WARM 1/3, COLD 2/3, ICE 1). Ranking changes modestly; classes
+  never change.
+- **Plan, explain, report**.
+
+### Implemented
+
+- `gc/heat.go`: `Heat`, `Heats`, `HeatInfo`, defaults, `heated`,
+  `index.heat`, `reuse`, `heatTerm`, `HeatTotal`, `Policy.HeatTiers`
+  (builds the index, so the same rules apply), `validateHeat`.
+- `gc.Policy.HeatHot/HeatWarm/HeatCold`, `Weights.Heat`; the score term
+  and `ScoreBreakdown.Heat`; `Candidate.Heat` and a `heat <TIER>: <why>`
+  reason for SAFE and REVIEW; `Explanation.Heat` for any heated resource;
+  `PolicyRef.HeatHot/HeatWarm/HeatCold`.
+- Config `gc.heat.{hot,warm,cold}` and `gc.weights.heat`.
+- CLI: `Heat:` in `orca explain`, `heat` in its score line; a USAGE
+  section with `By heat` in `orca report`. `writeExplorer` now takes an
+  `explorerExtras` struct (large layers, cache stages, heat) instead of
+  growing positional parameters.
+
+### Tests
+
+- `TestHeatTiers` (every boundary, the creation fallback, unknown age,
+  reuse per type and at 1, HOT stays HOT, active and idle and unknown
+  projects, the score terms), `TestValidateHeat`, `TestHeatInPlan` (heat
+  on candidates and kept resources, none on layers, the reason, the term,
+  weight 0, plan policy, totals), `TestScoring` (the active project's image
+  is now WARM: reclaim 81.8, score 32.7), `TestParseHeat`,
+  `TestReportHeat`, `TestExplainShowsScoreParts`.
+- Mutations: 30, all caught. Two survived first: an equivalent one (the
+  never-active project guard was redundant, so it was removed) and a test
+  gap (the layer check didn't pick a layer).
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite (169.4 s), no
+  `orca-it-*` resource and no new dangling volume left.
+- Smoke test, read-only, on the host: 67 HOT, 270 WARM, 915 COLD, 292 ICE;
+  SAFE candidates 85 WARM, 337 COLD, 141 ICE; `gc.heat.warm=12h` refused.
+  Observed: a build cache record unused for 62 days but used 40 times is
+  WARM (COLD, then one tier warmer for reuse) while its lifecycle is dead;
+  heat and lifecycle answer different questions and both only rank.
+
+### Docs
+
+- `docs/gc-planning.md` §6 (formula, heat rules, explain example),
+  `configs/example.yaml`, CHANGELOG (Added).
+
 ### Next
 
-- Step 101 (07 §8): the HOT/WARM/COLD/ICE heat model as a refinement input
-  to the scoring formula.
+- Step 102 (07 §8.1): generational scan-tier bucketing as a scan-scheduling
+  optimization only.

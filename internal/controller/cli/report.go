@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/report"
 )
 
@@ -39,8 +40,16 @@ func reportCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 		if *summary {
 			writeSummary(&b, r)
 		} else {
-			stages := cacheTotals(inv.BuildCache, e.svc.GC.Policy().CacheStages(inv.BuildCache, inv.CollectedAt))
-			writeExplorer(&b, r, e.svc.ConfigSource, e.svc.Recommend.LargeLayers(inv), stages)
+			p := e.svc.GC.Policy()
+			heat, err := p.HeatTiers(inv)
+			if err != nil {
+				return err
+			}
+			writeExplorer(&b, r, e.svc.ConfigSource, explorerExtras{
+				largeLayers: e.svc.Recommend.LargeLayers(inv),
+				stages:      cacheTotals(inv.BuildCache, p.CacheStages(inv.BuildCache, inv.CollectedAt)),
+				heat:        heat,
+			})
 		}
 		_, err = io.WriteString(e.stdout, b.String())
 		return err
@@ -55,7 +64,14 @@ func printWarnings(e *env, ws []string) {
 
 const rule = "──────────────────────────────────────────────"
 
-func writeExplorer(w io.Writer, r report.Report, configSource string, largeLayers int, stages []cacheTotal) {
+// explorerExtras are the explorer rows computed outside the report module.
+type explorerExtras struct {
+	largeLayers int            // orca recommend
+	stages      []cacheTotal   // orca cache
+	heat        []gc.HeatTotal // the heat model
+}
+
+func writeExplorer(w io.Writer, r report.Report, configSource string, x explorerExtras) {
 	fmt.Fprintf(w, "ORCA\nDocker Storage Explorer\n%s\n", rule)
 
 	section(w, "HOST")
@@ -82,8 +98,8 @@ func writeExplorer(w io.Writer, r report.Report, configSource string, largeLayer
 	row(w, "Stopped", "%d", r.Containers.Stopped)
 	row(w, "Writable", "%s", size(r.Containers.Writable))
 	row(w, "Reclaimable", "%s", size(r.Containers.Reclaimable))
-	if largeLayers > 0 {
-		row(w, "Large writable", "%d (orca recommend)", largeLayers)
+	if x.largeLayers > 0 {
+		row(w, "Large writable", "%d (orca recommend)", x.largeLayers)
 	}
 
 	section(w, "VOLUMES")
@@ -106,9 +122,9 @@ func writeExplorer(w io.Writer, r report.Report, configSource string, largeLayer
 	row(w, "Entries", "%d", r.BuildCache.Entries)
 	row(w, "Size", "%s", size(r.BuildCache.Size))
 	row(w, "Reclaimable", "%s", size(r.BuildCache.Reclaimable))
-	if len(stages) > 0 {
-		parts := make([]string, len(stages))
-		for i, s := range stages {
+	if len(x.stages) > 0 {
+		parts := make([]string, len(x.stages))
+		for i, s := range x.stages {
 			parts[i] = fmt.Sprintf("%d %s (%s)", s.Count, s.Name, size(s.Size))
 		}
 		row(w, "Lifecycle", "%s (orca cache)", strings.Join(parts, ", "))
@@ -120,6 +136,15 @@ func writeExplorer(w io.Writer, r report.Report, configSource string, largeLayer
 	row(w, "Large", "%d", r.Logs.Large)
 	if r.Logs.Projected30 > 0 {
 		row(w, "In 30 days", "%s for the unlimited logs, at their average growth (orca logs)", size(r.Logs.Projected30))
+	}
+
+	if len(x.heat) > 0 {
+		section(w, "USAGE")
+		parts := make([]string, len(x.heat))
+		for i, h := range x.heat {
+			parts[i] = fmt.Sprintf("%d %s", h.Count, h.Tier)
+		}
+		row(w, "By heat", "%s (containers, images, volumes, build cache)", strings.Join(parts, ", "))
 	}
 
 	section(w, "POTENTIAL RECOVERY")

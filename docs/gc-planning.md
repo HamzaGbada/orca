@@ -179,7 +179,8 @@ never changes a class.**
 
 ```text
 reclaim score = 100 × ( reclaim × log(1+reclaimable) / log(1+largest reclaimable in the plan)
-                      + age     × min(days since last use / 90, 1) ) / (reclaim + age)
+                      + age     × min(days since last use / 90, 1)
+                      + heat    × tier (HOT 0, WARM 1/3, COLD 2/3, ICE 1) ) / (reclaim + age + heat)
 safety score  = 100 / risk
                 × max(0, 1 − activity  × (1 − min(days since the project's last activity / 30, 1)))
                 × max(0, 1 − ambiguity × (1 if ownership or size is uncertain, else 0))
@@ -188,7 +189,28 @@ score         = reclaim score × safety score / 100
 
 All three run from 0 to 100 and are rounded to 0.1; the score is computed
 from the rounded parts. Weights (`gc.weights`): reclaim 0.5, age 0.3,
-activity 0.2, ambiguity 0.3.
+activity 0.2, ambiguity 0.3, heat 0.3.
+
+**Heat** (guide 07 §8) is a usage tier of every container, image, volume and
+build cache record, protected and kept ones included. It comes from recency,
+reuse and project activity, never from size or sharing:
+
+1. age since last use, else creation: HOT within `gc.heat.hot` (1d), WARM
+   within `gc.heat.warm` (7d), COLD within `gc.heat.cold` (90d), ICE beyond;
+   an unknown age is COLD;
+2. reused, one tier warmer: a build cache record used twice or more, an
+   image or a volume used by two containers or more (containers have no
+   reuse count);
+3. a resource of a project active within `gc.heat.hot` is at least WARM.
+
+Time between uses needs repeated measurements and waits for the telemetry
+store (guide 07 §10). The boundaries must be positive and increasing. Heat
+refines the score: with the default weight, an ICE candidate ranks above a
+COLD one of the same size and age. Set `gc.weights.heat: 0` to rank as
+before. It never changes a class or what is protected. Plans show it per
+candidate (`heat`, a `heat <TIER>: <why>` reason, `score_breakdown.heat`),
+`orca explain` for any resource, and `orca report` the count per tier
+(USAGE, `By heat`).
 
 **Risk** is the cost of being wrong: build cache and untagged images 1,
 pullable images 2, containers 3, anonymous volumes 4, locally built images 5
@@ -202,8 +224,10 @@ unit).
 `orca explain` shows both parts:
 
 ```text
+Heat: COLD (created 40 days ago)
+
 Score 37.5 = reclaim 75.0 × safety 50.0 / 100
-  reclaim: size 0.800, age 0.667
+  reclaim: size 0.800, age 0.667, heat 0.667
   safety:  risk 2, project activity 0.000, ambiguity 0
 ```
 

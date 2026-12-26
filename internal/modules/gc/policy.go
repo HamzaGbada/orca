@@ -68,6 +68,9 @@ type Policy struct {
 	ReviewLarge int64
 
 	Weights Weights
+	// HeatHot, HeatWarm and HeatCold bound the heat tiers by age since last
+	// use (gc.heat.hot, .warm, .cold); see heat.go.
+	HeatHot, HeatWarm, HeatCold time.Duration
 
 	// Deletion policy. It never changes a class: it decides which SAFE and
 	// REVIEW candidates orca gc may delete (see deletion.go for the
@@ -138,6 +141,9 @@ type Weights struct {
 	Age       float64
 	Activity  float64
 	Ambiguity float64
+	// Heat weighs the heat tier (HOT 0 … ICE 1) on the reclaim side, next
+	// to Reclaim and Age.
+	Heat float64
 }
 
 // DefaultPolicy is used when the configuration sets nothing.
@@ -152,7 +158,10 @@ func DefaultPolicy() Policy {
 		RetentionMin:              duration.Day,
 		ReviewRecent:              24 * time.Hour,
 		ReviewLarge:               10 * 1000 * 1000 * 1000,
-		Weights:                   Weights{Reclaim: 0.5, Age: 0.3, Activity: 0.2, Ambiguity: 0.3},
+		Weights:                   Weights{Reclaim: 0.5, Age: 0.3, Activity: 0.2, Ambiguity: 0.3, Heat: 0.3},
+		HeatHot:                   DefaultHeatHot,
+		HeatWarm:                  DefaultHeatWarm,
+		HeatCold:                  DefaultHeatCold,
 		// Volumes may hold data that exists nowhere else: deleting them
 		// needs an explicit opt-in.
 		Types: map[Type]TypeRule{
@@ -177,7 +186,7 @@ func (p Policy) Validate() error {
 	if p.ReviewLarge < 0 {
 		return fmt.Errorf("gc.review.large must not be negative")
 	}
-	for _, w := range []float64{p.Weights.Reclaim, p.Weights.Age, p.Weights.Activity, p.Weights.Ambiguity} {
+	for _, w := range []float64{p.Weights.Reclaim, p.Weights.Age, p.Weights.Activity, p.Weights.Ambiguity, p.Weights.Heat} {
 		if w < 0 {
 			return fmt.Errorf("gc.weights must not be negative")
 		}
@@ -208,6 +217,9 @@ func (p Policy) Validate() error {
 		}
 	}
 	if err := p.validateCache(); err != nil {
+		return err
+	}
+	if err := p.validateHeat(); err != nil {
 		return err
 	}
 	for _, name := range sortedKeys(p.Projects) {

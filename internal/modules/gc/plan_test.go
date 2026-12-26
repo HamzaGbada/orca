@@ -49,16 +49,17 @@ func TestScoring(t *testing.T) {
 	if !(big.Score > active.Score) || active.ScoreBreakdown.Activity != 1 {
 		t.Errorf("an active project must lower the score: big %.1f, active %.1f (%+v)", big.Score, active.Score, active.ScoreBreakdown)
 	}
-	// Breakdown for big: reclaim 1 (the largest), age 1 (200 days > 90), so
-	// a reclaim score of 100; a pullable image has risk 2, so safety 50;
-	// score 100 × 50 / 100 = 50.
-	if b := big.ScoreBreakdown; b.Reclaim != 1 || b.Age != 1 || big.ReclaimScore != 100 || big.SafetyScore != 50 || big.Score != 50 {
+	// Breakdown for big: reclaim 1 (the largest), age 1 (200 days > 90),
+	// heat 1 (ICE), so a reclaim score of 100; a pullable image has risk 2,
+	// so safety 50; score 100 × 50 / 100 = 50.
+	if b := big.ScoreBreakdown; b.Reclaim != 1 || b.Age != 1 || b.Heat != 1 || big.Heat != HeatIce || big.ReclaimScore != 100 || big.SafetyScore != 50 || big.Score != 50 {
 		t.Errorf("big breakdown %+v, reclaim %.1f, safety %.1f, score %.1f; want 1, 1, 100, 50, 50", b, big.ReclaimScore, big.SafetyScore, big.Score)
 	}
 	// The active project (activity 1) lowers safety by the activity weight:
-	// 50 × (1 − 0.2) = 40.
-	if active.SafetyScore != 40 || active.ReclaimScore != 100 || active.Score != 40 {
-		t.Errorf("active: reclaim %.1f, safety %.1f, score %.1f; want 100, 40, 40", active.ReclaimScore, active.SafetyScore, active.Score)
+	// 50 × (1 − 0.2) = 40. It also makes the image at least WARM (heat 1/3):
+	// reclaim 100 × (0.5 + 0.3 + 0.3/3) / 1.1 = 81.8; score 81.8 × 40 / 100.
+	if active.SafetyScore != 40 || active.ReclaimScore != 81.8 || active.Score != 32.7 || active.Heat != HeatWarm || active.ScoreBreakdown.Heat != 0.333 {
+		t.Errorf("active: reclaim %.1f, safety %.1f, score %.1f, heat %s; want 81.8, 40, 32.7, WARM", active.ReclaimScore, active.SafetyScore, active.Score, active.Heat)
 	}
 	if big.Risk != 2 || big.Efficiency != 2500 {
 		t.Errorf("pullable image risk/efficiency = %d/%.0f, want 2/2500", big.Risk, big.Efficiency)
