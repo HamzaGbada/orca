@@ -56,6 +56,18 @@ change CLI output and JSON fields.
   directories written most. It reads Docker's change list (`docker diff`,
   read-only, no root). `orca report` counts the containers with a large
   writable layer (`Large writable: N (orca recommend)`).
+- **Usage recorded by `orca daemon`**: it follows the Docker event stream
+  and keeps, per image, the container starts and last use, per volume, the
+  mounts and last use, in `usage.json` in the history directory, including
+  uses Docker forgets (`docker run --rm`). Every command reads it: a later
+  last use for images and volumes, runs and mounts as heat-model reuse, and
+  a `Recorded by orca daemon` line in `orca explain`. It only adds uses, so
+  it can delay a deletion (a recent use makes a SAFE image REVIEW), never
+  cause one; it applies only to the Docker
+  daemon it was recorded on; missed events are replayed after a restart
+  (from Docker's last 256). In `disk-pressure` mode, a pull, build, load,
+  import, tag, or container or volume creation brings the next disk check
+  forward (at most once a minute).
 - **Heat model**: every container, image, volume and build cache record
   gets a usage tier, HOT, WARM, COLD or ICE, from its age since last use
   (`gc.heat.hot` 1d, `.warm` 7d, `.cold` 90d), one tier warmer when reused

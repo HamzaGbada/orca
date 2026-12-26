@@ -75,6 +75,12 @@ type Engine interface {
 	// last EventHistory events: an answer that long may lack older ones.
 	Events(ctx context.Context, since, until time.Time) ([]Event, error)
 
+	// WatchEvents calls handle with each event from since (zero: from now)
+	// on, oldest first, as they happen, until ctx is done (nil) or the
+	// stream fails (an error). The daemon replays from its last
+	// EventHistory events only.
+	WatchEvents(ctx context.Context, since time.Time, handle func(Event)) error
+
 	Close() error
 }
 
@@ -138,6 +144,9 @@ type Event struct {
 	Action  string // create, start, die, tag, destroy, prune...
 	ActorID string // container or image ID, volume name...
 	Time    time.Time
+	// Attributes describe the actor: "image" for container events,
+	// "container" for volume mount and unmount...
+	Attributes map[string]string
 }
 
 // Local reports whether the daemon runs on this host (Unix socket), so its
@@ -203,6 +212,7 @@ type Image struct {
 
 // ContainerDetails are container attributes only available by inspection.
 type ContainerDetails struct {
+	ImageID       string    // the image it was created from
 	StartedAt     time.Time // zero if never started
 	FinishedAt    time.Time // zero if never stopped
 	RestartPolicy string    // no|always|unless-stopped|on-failure

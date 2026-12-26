@@ -24,7 +24,7 @@ import (
 // the separate remover.Remover contract (ADR 0002).
 var readOnlyEngine = []string{
 	"BuildCache", "Close", "ContainerChanges", "ContainerDetails", "ContainerStat", "Containers", "DiskUsage", "Events", "ImageHistory",
-	"ImageLayers", "Images", "ImagesSize", "Info", "Networks", "VolumeUsage", "Volumes",
+	"ImageLayers", "Images", "ImagesSize", "Info", "Networks", "VolumeUsage", "Volumes", "WatchEvents",
 }
 
 // removerMethods lists the deletion contract (ADR 0002). Each method

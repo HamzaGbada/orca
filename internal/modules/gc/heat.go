@@ -89,8 +89,14 @@ func reuse(r *resource) (int, string) {
 	case BuildCache:
 		return r.cache.UsageCount, "uses"
 	case Image:
+		if n := r.image.Usage.Uses; n > len(r.image.Containers) {
+			return n, "runs recorded"
+		}
 		return len(r.image.Containers), "containers"
 	case Volume:
+		if n := r.volume.Usage.Uses; n > len(r.volume.Containers) {
+			return n, "mounts recorded"
+		}
 		return len(r.volume.Containers), "containers"
 	}
 	return 0, ""

@@ -80,7 +80,7 @@ func buildIndex(inv inventory.Inventory, g *graph.Graph) *index {
 		img := &inv.Images[i]
 		ix.add(&resource{
 			id: graph.NodeID(graph.Image, img.ID), typ: Image, name: imageName(img), dockerID: img.ID,
-			created: img.CreatedAt, lastUsed: lastUse[img.ID], size: img.Size, project: img.Project, labels: img.Labels,
+			created: img.CreatedAt, lastUsed: latest(lastUse[img.ID], img.Usage.LastUsed), size: img.Size, project: img.Project, labels: img.Labels,
 			image: img,
 		})
 		ix.notePresence(img.Project.Name)
@@ -168,4 +168,11 @@ func shortID(id string) string {
 		return id[:12]
 	}
 	return id
+}
+
+func latest(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }

@@ -109,8 +109,11 @@ content indicators before any deletion is allowed.
   Only `orca volumes`, `orca inventory` and `orca report` count them;
   planning skips the walk (plans never use inode counts).
 - **Last used:** the latest start/stop time of the containers mounting the
-  volume, or now if one of them is live. Filesystem access times are not used
-  because they are unreliable under `relatime`/`noatime`.
+  volume, or now if one of them is live; or the last mount recorded by
+  `orca daemon` when later (a container removed since: see
+  [gc-planning.md §12](gc-planning.md#12-scheduled-gc-orca-daemon)).
+  Filesystem access times are not used because they are unreliable under
+  `relatime`/`noatime`.
 
 ## Recommendations (orca recommend)
 

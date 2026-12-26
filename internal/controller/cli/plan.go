@@ -506,6 +506,13 @@ func writeExplanation(w io.Writer, x gc.Explanation, whyNot bool) {
 	if x.Heat != nil {
 		fmt.Fprintf(w, "\nHeat: %s (%s)\n", x.Heat.Tier, x.Heat.Reason)
 	}
+	if u := x.Usage; u != nil {
+		unit := "runs"
+		if x.Type == gc.Volume {
+			unit = "mounts"
+		}
+		fmt.Fprintf(w, "Recorded by orca daemon: %d %s, last used %s\n", u.Uses, unit, ago(u.LastUsed))
+	}
 	if c != nil && c.ScoreBreakdown != nil {
 		b := c.ScoreBreakdown
 		fmt.Fprintf(w, "\nScore %.1f = reclaim %.1f × safety %.1f / 100\n", c.Score, c.ReclaimScore, c.SafetyScore)

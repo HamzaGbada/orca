@@ -831,3 +831,116 @@ plan uses. Generations are revisited after the events subscriber
 
 - Step 103 (07 §9): the Docker events subscriber, wired to graph
   invalidation and telemetry.
+
+## Part 13: Docker events subscriber, usage memory (step 103) (2026-12-26)
+
+Released version at the time: v0.5.0; under `[Unreleased]`, alongside
+steps 101 and 102 (not committed yet).
+
+### First: the CI failure and the Dependabot PR
+
+- **CI** failed in `TestRecommendOnRealDocker`: it expected the throwaway
+  image to be exactly 1 MiB (`ImageSize != 1<<20`). The runner's Docker
+  uses the containerd image store, where an image's size counts the stored
+  layer and its unpacked snapshot (2,104,464 bytes, as in the accounting
+  and remover logs of the same run); locally, overlay2 gives 1 MiB. The
+  recommendation itself was right (5.27MB writable layer flagged). The test
+  now compares with the image size Docker reports in the inventory (and at
+  least 1 MiB, and the layer above it). A mutant adding a byte to the
+  reported size is caught.
+- **Dependabot PR #23** (moby client 0.5.1 to 0.6.4, which brings api
+  1.57.1 and go-connections 0.8.2): tried in a scratch copy, not in the
+  repository: build, vet, unit tests and the full integration suite on
+  local Docker pass, before and after step 103's code. The repository's
+  `go.mod` is unchanged.
+
+### Decisions (made with the user)
+
+- Events drive **usage memory** and **early disk checks**; not partial
+  graph refresh (step 102: a cycle's cost is a global call, and the
+  classification needs the whole graph).
+- Usage lives in a **JSON file**, `usage.json` in the history directory,
+  until the telemetry store (step 104), which can import it.
+- The subscriber runs in **`orca daemon` only**.
+
+### Implemented
+
+- Engine: `Event.Attributes`; `ContainerDetails.ImageID`; `WatchEvents`
+  (stream from a time, until ctx ends or the stream fails), in the driver
+  and dockertest (`Emit`, replay, `Unavailable` ends watchers). Listed in
+  the read-only engine allowlist (the Moby call, `Events`, already was).
+- `internal/modules/usage`: `Record` (last use, uses), `Memory` (version,
+  daemon ID, through, images by ID, volumes by name), `Parse`, `Prune`;
+  `Watcher`: container start counts a run of its image (ID from the event
+  when a full ID, else from inspecting the container, remembered for its
+  die), die updates the last use, volume mount counts, unmount updates,
+  image delete and volume destroy forget; early events poke the wake
+  channel; `Run` replays the backlog since `Through` (warning when it is as
+  long as Docker's 256-event history), follows the stream after the
+  daemon's time, each event once even when several share a time; a lost
+  stream is logged, poked, and watched again after 5s; a memory of another
+  daemon starts over; `Save` writes only when changed.
+- Inventory: `Options.Usage`; `Image.Usage`, `Volume.Usage`; volumes'
+  `LastUsed` includes the recorded one; applied only when the memory's
+  daemon is the inventory's; unreadable: a warning.
+- gc: an image's last use includes the recorded one; heat reuse counts
+  recorded runs or mounts when more than the containers present ("runs
+  recorded", "mounts recorded"); `Explanation.Usage`.
+- Scheduler: `Run(..., wake, ...)`, `Sleep` returns a `Nap` (slept, woken,
+  cancelled); a wake brings the due time forward to the later of now and
+  the last cycle's end plus `EarlyGap` (1 minute), in disk-pressure mode
+  only (daily/weekly ignore it, so GC never runs early there).
+- `orca daemon`: a watcher (wake channel only in disk-pressure mode), saved
+  every minute, before each cycle and at stop, after the watcher has
+  stopped; pruned after each cycle with the cycle's inventory
+  (`present`); `usage_file` logged at start. `orca explain`:
+  `Recorded by orca daemon: N runs|mounts, last used …`.
+- Bootstrap: `readUsage` (no file: empty), both collectors read it;
+  `NewWatcher` starts an unreadable file over, with a warning.
+
+### Found while testing
+
+- Skipping events not after the last recorded time also dropped distinct
+  events sharing a time (a mount and a start): events are now skipped only
+  at the replay/stream boundary.
+- The race detector caught `orca daemon` returning while the watcher still
+  ran (and could still log or record after the final save): both
+  goroutines are now waited for before the final save.
+
+### Tests
+
+- `usage`: `TestHandle` (every event kind, ID attribute, short ID
+  inspected, gone containers, die of an unseen container, shared times,
+  removal, save only when changed, failed save retried), `TestEarlyEvents`,
+  `TestParse`, `TestPrune`, `TestRun` (replay, live, lost stream: logged,
+  disk check, watched again), `TestRunWarnsOfGaps` (256 and 255),
+  `TestRunStartsOverOnAnotherDaemon`, `TestRunCountsTheBoundaryOnce`.
+- `TestCollectAppliesUsage`, `TestRecordedUsage`, a heat tier case (as many
+  runs as containers), `TestRunWakes`, `TestSleep`,
+  `TestDaemonRecordsUsage`, `TestDaemonEarlyDiskCheck`,
+  `TestExplainShowsScoreParts`.
+- Integration: `TestUsageWatcherOnRealDocker` (a container run by tag
+  with a volume, removed: run and mount recorded, an early check; the
+  watcher stopped, a second run by ID, restarted: replayed).
+- Smoke test, read-only, with a scratch `usage.json` in a temporary state
+  directory naming the host's daemon: an image SAFE and ICE (score 93.9)
+  became REVIEW and HOT (19.7: "created or used 3 hours ago (under 1d)");
+  `orca explain` showed `Recorded by orca daemon: 17 runs, last used 3
+  hours ago`; a version 9 file gave the warning. No daemon was run.
+- Mutations: 52, all caught after closing five gaps (boundary counted
+  twice, short ID attribute trusted, the container map unused, equal runs
+  and containers, a present volume pruned), and redoing five that only
+  broke the build.
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite; no `orca-it-*`
+  resource and no new dangling volume left.
+
+### Docs
+
+- `docs/gc-planning.md` §6 (reuse) and §12 (usage it records, early disk
+  checks), `docs/volumes.md` (last used), CHANGELOG (Added).
+
+### Next
+
+- Step 104 (07 §10): the optional telemetry store (SQLite); it can import
+  `usage.json`.

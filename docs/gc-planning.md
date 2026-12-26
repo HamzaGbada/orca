@@ -199,7 +199,8 @@ reuse and project activity, never from size or sharing:
    within `gc.heat.warm` (7d), COLD within `gc.heat.cold` (90d), ICE beyond;
    an unknown age is COLD;
 2. reused, one tier warmer: a build cache record used twice or more, an
-   image or a volume used by two containers or more (containers have no
+   image or a volume used by two containers or more, or run or mounted
+   twice or more as recorded by `orca daemon` (§12; containers have no
    reuse count);
 3. a resource of a project active within `gc.heat.hot` is at least WARM.
 
@@ -634,6 +635,44 @@ couldn't look at Docker leaves the file as it was; failing to write it is
 logged and never stops the daemon.
 `configs/systemd/orca-daemon.service` is an example unit.
 
+**Usage it records.** While it runs, `orca daemon` follows the Docker
+event stream and records, per image, how many containers started from it
+and when it was last used, and per volume, how many times it was mounted
+and when last. Docker forgets a use once the container is removed
+(`docker run --rm`, Compose recreating a service): this memory keeps it.
+It is saved every minute, before each cycle and at stop, in `usage.json`
+in the history directory (logged at start as `usage_file`), and read by
+every command that looks at Docker (`orca plan`, `gc`, `explain`,
+`volumes`, `report`...):
+
+- an image's last use is the later of its containers' and the recorded
+  one; a volume's likewise (`orca volumes` LAST USED). Like any last use,
+  a recent one can move a SAFE candidate to REVIEW (`created or used 3
+  hours ago (under 1d)`);
+- recorded runs and mounts count as reuse for the heat model (§6) when
+  more than the containers present (`reused (5 runs recorded)`);
+- `orca explain` shows `Recorded by orca daemon: 17 runs, last used 3
+  hours ago`.
+
+It only ever adds uses, so it can only make a resource look more recently
+used, never less: it can delay a deletion, never cause one. It applies only
+to the Docker daemon it was recorded on (the file names it), and starts over
+on another one. Images and volumes that no longer exist are forgotten after
+each cycle. A stopped daemon picks up where it left off: it replays the
+events it missed, but Docker keeps only its last 256, so after a long stop
+some may be lost (logged: `usage may lack events`). A lost event stream is
+logged and followed again after 5 seconds. Without `orca daemon`, nothing is
+recorded and Orca works as before. An unreadable file is a warning, and the
+daemon starts it over.
+
+**Early disk checks.** In `disk-pressure` mode, events that may take disk
+space at once (an image pulled, loaded, imported, built or tagged, a
+container or volume created), and a lost event stream, bring the next disk
+check forward, at the earliest one minute after the last cycle, instead of
+waiting up to `scheduler.interval`. It is still only a check: nothing is
+deleted below the WARNING threshold. In `daily` and `weekly` modes, events
+never change when GC runs.
+
 **What a cycle costs.** Every cycle looks at all of Docker again; there is
 no generational rescan (guide 07 §8.1, deferred). Measured on a host with
 about 1,500 resources: a scan takes 5.5 s, of which 4.5 s is one global
@@ -647,8 +686,9 @@ volume to count its inodes (root only), is skipped when planning
 (`orca plan`, `gc`, `explain`, `daemon`, the executor's fresh plan): plans
 never use inode counts. `orca volumes`, `orca inventory` and `orca report`
 still count them. Generations may come back with the Docker events
-subscriber (step 103), to decide how often unchanged resources are
-verified again.
+subscriber, to decide how often unchanged resources are verified again;
+the subscriber (above) records usage and brings disk checks forward, but a
+cycle still looks at everything: its classification needs the whole graph.
 
 ## 13. Metrics
 

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/HamzaGbada/orca/internal/modules/gc"
+	usagerec "github.com/HamzaGbada/orca/internal/modules/usage"
 )
 
 func writePlanFile(t *testing.T, name string, cands ...gc.Candidate) string {
@@ -193,10 +194,10 @@ func TestExplainShowsScoreParts(t *testing.T) {
 		ScoreBreakdown: &gc.ScoreBreakdown{Reclaim: 0.8, Age: 0.667, Activity: 0, Ambiguity: 0, Heat: 0.667}}
 	var b strings.Builder
 	writeExplanation(&b, gc.Explanation{Type: gc.Image, Name: "i:1", ResourceID: "i:1", Size: -1, Status: gc.StatusCandidate, Candidate: &c,
-		Heat: &gc.HeatInfo{Tier: gc.HeatCold, Reason: "created 40 days ago"}}, false)
+		Heat: &gc.HeatInfo{Tier: gc.HeatCold, Reason: "created 40 days ago"}, Usage: &usagerec.Record{Uses: 17, LastUsed: time.Now().Add(-3 * time.Hour)}}, false)
 	for _, want := range []string{
 		"Score 37.5 = reclaim 75.0 × safety 50.0 / 100",
-		"Heat: COLD (created 40 days ago)\n",
+		"Heat: COLD (created 40 days ago)\nRecorded by orca daemon: 17 runs, last used 3 hours ago\n",
 		"reclaim: size 0.800, age 0.667, heat 0.667\n",
 		"safety:  risk 2, project activity 0.000, ambiguity 0",
 	} {

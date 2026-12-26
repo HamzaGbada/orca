@@ -11,6 +11,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/layers"
 	"github.com/HamzaGbada/orca/internal/modules/pressure"
 	"github.com/HamzaGbada/orca/internal/modules/project"
+	"github.com/HamzaGbada/orca/internal/modules/usage"
 	"github.com/HamzaGbada/orca/internal/modules/volumes"
 )
 
@@ -103,6 +104,8 @@ type Image struct {
 	Layers []string
 	// UniqueSize is the part of Size no other image shares; -1 when unknown.
 	UniqueSize int64
+	// Usage is what orca daemon recorded: container starts, the last use.
+	Usage usage.Record
 }
 
 type Volume struct {
@@ -115,9 +118,13 @@ type Volume struct {
 	// Containers mount this volume (running or stopped).
 	Containers []string
 	// LastUsed is the latest LastUsed of the containers mounting the
-	// volume; zero when unused. Filesystem access times are not used: they
+	// volume, or its recorded last use (Usage) when later; zero when
+	// unused. Filesystem access times are not used: they
 	// are unreliable under relatime/noatime mounts.
 	LastUsed time.Time
+	// Usage is what orca daemon recorded: mounts, the last use (LastUsed
+	// includes it).
+	Usage usage.Record
 }
 
 // BindMount is a host path mounted into a container. The data belongs to

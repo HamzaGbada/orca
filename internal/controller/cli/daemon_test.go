@@ -3,18 +3,133 @@ package cli
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/HamzaGbada/orca/internal/drivers/docker/dockertest"
+	"github.com/HamzaGbada/orca/internal/extensions/engine"
 	"github.com/HamzaGbada/orca/internal/modules/pressure"
 	"github.com/HamzaGbada/orca/internal/modules/scheduler"
+	usagerec "github.com/HamzaGbada/orca/internal/modules/usage"
 )
 
 func withScheduler(c scheduler.Config) Connector {
 	return func(context.Context, Options) (*Services, error) {
 		// No GC service and no executor: a cycle would panic, so none may run.
-		return &Services{Close: func() error { return nil }, Scheduler: c, Disk: pressure.DefaultThresholds, ConfigSource: "/etc/orca/config.yaml"}, nil
+		return &Services{Close: func() error { return nil }, Scheduler: c, Disk: pressure.DefaultThresholds, ConfigSource: "/etc/orca/config.yaml",
+			NewWatcher: testWatcher(dockertest.New(), nil), UsageFile: "/state/orca/history/usage.json"}, nil
+	}
+}
+
+// savedFiles keeps the usage files a watcher writes.
+type savedFiles struct {
+	mu   sync.Mutex
+	list []string
+}
+
+func (s *savedFiles) last() (string, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.list) == 0 {
+		return "", 0
+	}
+	return s.list[len(s.list)-1], len(s.list)
+}
+
+// testWatcher watches d; saved, when not nil, gets each usage file written.
+func testWatcher(d *dockertest.Docker, saved *savedFiles) func(*slog.Logger, chan<- struct{}) *usagerec.Watcher {
+	return func(log *slog.Logger, wake chan<- struct{}) *usagerec.Watcher {
+		return usagerec.NewWatcher(d, usagerec.Memory{}, func(b []byte) error {
+			if saved != nil {
+				saved.mu.Lock()
+				defer saved.mu.Unlock()
+				saved.list = append(saved.list, string(b))
+			}
+			return nil
+		}, log, wake)
+	}
+}
+
+// A cycle saves the usage recorded so far (it reads it), and forgets the
+// usage of what no longer exists.
+func TestDaemonRecordsUsage(t *testing.T) {
+	analysis := scheduler.Config{Enabled: true, Level: scheduler.AnalysisOnly, Mode: scheduler.Daily, At: scheduler.Clock{Hour: 3}, Interval: time.Minute}
+	var written []string
+	connect, d := mockDocker(t, analysis, &written, nil)
+	d.AddVolume(engine.Volume{Name: "kept", Driver: "local"}, 0)
+	var saved savedFiles
+	withWatcher := func(ctx context.Context, o Options) (*Services, error) {
+		s, err := connect(ctx, o)
+		s.NewWatcher = testWatcher(d, &saved)
+		return s, err
+	}
+	old := schedule
+	t.Cleanup(func() { schedule = old })
+	schedule = func(ctx context.Context, _ scheduler.Config, _ func() time.Time, _ func(context.Context, time.Duration, <-chan struct{}) scheduler.Nap,
+		wake <-chan struct{}, cycle func(context.Context) error, _ func(time.Time)) error {
+		if wake != nil {
+			t.Error("a daily daemon gets early checks")
+		}
+		soon := time.Now().Add(50 * time.Millisecond) // after the watcher's start
+		d.Emit(engine.Event{Type: "container", Action: "start", ActorID: "c-old", Time: soon})
+		d.Emit(engine.Event{Type: "volume", Action: "mount", ActorID: "ghost", Time: soon})
+		d.Emit(engine.Event{Type: "volume", Action: "mount", ActorID: "kept", Time: soon})
+		recorded := false
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if err := cycle(ctx); err != nil {
+				return err
+			}
+			last, _ := saved.last()
+			recorded = recorded || strings.Contains(last, `"ghost"`)
+			if recorded && strings.Contains(last, `"sha256:img": {`) && strings.Contains(last, `"kept": {`) && !strings.Contains(last, "ghost") {
+				return nil
+			}
+		}
+		last, _ := saved.last()
+		t.Errorf("the ghost volume's mount not recorded (%v), then forgotten:\n%s", recorded, last)
+		return nil
+	}
+	var out, errOut bytes.Buffer
+	if code := Run(context.Background(), []string{"daemon"}, nil, &out, &errOut, withWatcher); code != exitOK {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+}
+
+// In disk-pressure mode, an event that may take disk space asks for an
+// early check; the usage is saved when the daemon stops.
+func TestDaemonEarlyDiskCheck(t *testing.T) {
+	d := dockertest.New()
+	var saved savedFiles
+	pressureMode := scheduler.Config{Enabled: true, Level: scheduler.SafeOnly, Mode: scheduler.DiskPressure, Interval: time.Minute}
+	connect := func(context.Context, Options) (*Services, error) {
+		return &Services{Close: func() error { return nil }, Scheduler: pressureMode, Disk: pressure.DefaultThresholds,
+			NewWatcher: testWatcher(d, &saved), UsageFile: "/state/orca/history/usage.json"}, nil
+	}
+	old := schedule
+	t.Cleanup(func() { schedule = old })
+	woken := false
+	schedule = func(ctx context.Context, _ scheduler.Config, _ func() time.Time, _ func(context.Context, time.Duration, <-chan struct{}) scheduler.Nap,
+		wake <-chan struct{}, _ func(context.Context) error, _ func(time.Time)) error {
+		d.Emit(engine.Event{Type: "image", Action: "pull", ActorID: "sha256:new", Time: time.Now().Add(50 * time.Millisecond)})
+		select {
+		case <-wake:
+			woken = true
+		case <-time.After(5 * time.Second):
+		}
+		return nil
+	}
+	var out, errOut bytes.Buffer
+	if code := Run(context.Background(), []string{"daemon"}, nil, &out, &errOut, connect); code != exitOK || !woken {
+		t.Fatalf("exit %d, woken %v: %s", code, woken, errOut.String())
+	}
+	if last, n := saved.last(); n != 1 || !strings.Contains(last, `"daemon": "dockertest"`) {
+		t.Errorf("saved at stop %d times:\n%s", n, last)
+	}
+	if !strings.Contains(errOut.String(), "usage_file=/state/orca/history/usage.json") {
+		t.Errorf("start log:\n%s", errOut.String())
 	}
 }
 

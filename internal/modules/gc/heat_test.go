@@ -9,6 +9,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/discovery"
 	"github.com/HamzaGbada/orca/internal/modules/inventory"
 	"github.com/HamzaGbada/orca/internal/modules/project"
+	"github.com/HamzaGbada/orca/internal/modules/usage"
 	"github.com/HamzaGbada/orca/internal/shared/duration"
 )
 
@@ -39,6 +40,8 @@ func TestHeatTiers(t *testing.T) {
 		{"age unknown", resource{typ: Container}, HeatCold, "age unknown"},
 		{"image used by 2 containers", resource{typ: Image, created: daysAgo(100), image: img(2)}, HeatCold, "created 100 days ago; reused (2 containers): one tier warmer"},
 		{"image used by 1", resource{typ: Image, created: daysAgo(100), image: img(1)}, HeatIce, ""},
+		{"as many runs as containers", resource{typ: Image, created: daysAgo(100),
+			image: &inventory.Image{Image: discovery.Image{Containers: make([]string, 2)}, Usage: usage.Record{Uses: 2}}}, HeatCold, "reused (2 containers)"},
 		{"volume used by 3", resource{typ: Volume, lastUsed: daysAgo(30), volume: vol(3)}, HeatWarm, "reused (3 containers)"},
 		{"cache reused", resource{typ: BuildCache, lastUsed: daysAgo(3), cache: cache(2)}, HeatHot, "reused (2 uses)"},
 		{"cache used once", resource{typ: BuildCache, lastUsed: daysAgo(3), cache: cache(1)}, HeatWarm, ""},
@@ -138,6 +141,43 @@ func TestHeatInPlan(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("tiers %v, want %v", got, want)
+		}
+	}
+}
+
+// Usage recorded by orca daemon: a later last use, and runs or mounts
+// counted as reuse when more than the containers now present.
+func TestRecordedUsage(t *testing.T) {
+	inv := newFixture().
+		image("sha256:old", []string{"o"}, created(daysAgo(200))).
+		image("sha256:few", []string{"f"}, created(daysAgo(200))).
+		volume("cache").
+		build()
+	inv.Images[0].Usage = usage.Record{LastUsed: daysAgo(3), Uses: 5}
+	inv.Images[1].Usage = usage.Record{LastUsed: daysAgo(300), Uses: 1} // older than creation: no effect
+	inv.Volumes[0].Usage = usage.Record{LastUsed: daysAgo(40), Uses: 3}
+	inv.Volumes[0].LastUsed = daysAgo(40) // the collector merges it
+	a := analyze(t, inv, noReview())
+	old := a.cand("image:sha256:old")
+	if old.Heat != HeatHot || !containsText(old.Reasons, "heat HOT: last used 3 days ago; reused (5 runs recorded): one tier warmer") {
+		t.Errorf("old: %s %v", old.Heat, old.Reasons)
+	}
+	if few := a.cand("image:sha256:few"); few.Heat != HeatIce {
+		t.Errorf("few: %s %v", few.Heat, few.Reasons)
+	}
+	x, err := a.Explain("volume:cache")
+	if err != nil || x.Usage == nil || *x.Usage != inv.Volumes[0].Usage || x.Heat.Reason != "last used 40 days ago; reused (3 mounts recorded): one tier warmer" {
+		t.Errorf("explain volume: %+v %+v %v", x.Usage, x.Heat, err)
+	}
+	if x, _ := a.Explain("image:sha256:few"); x.Usage == nil || x.Usage.Uses != 1 {
+		t.Errorf("explain few: %+v", x.Usage)
+	}
+	for _, id := range a.ix.ids {
+		if typ := a.ix.res[id].typ; typ == Layer {
+			if x, _ := a.Explain(id); x.Usage != nil {
+				t.Errorf("a layer has no recorded usage: %+v", x.Usage)
+			}
+			break
 		}
 	}
 }

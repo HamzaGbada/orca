@@ -93,21 +93,47 @@ func (c Config) Next(t time.Time) time.Time {
 // minute: a machine that slept past a due time runs GC when it wakes.
 const maxNap = time.Minute
 
+// EarlyGap is the least time between the end of a cycle and an early
+// disk check.
+const EarlyGap = time.Minute
+
+// Nap is how a wait ended.
+type Nap int
+
+const (
+	Slept     Nap = iota // the time passed
+	Woken                // wake fired
+	Cancelled            // ctx ended
+)
+
 // Run calls cycle whenever GC is due, until ctx is done: at once in
 // disk-pressure mode, else at the first due time. now and sleep are the
-// clock (sleep returns false if ctx ended first). A cycle that ends the
+// clock. In disk-pressure mode, wake (nil: never) asks for an early disk
+// check, EarlyGap after the last cycle at the earliest; in the other
+// modes it is ignored: GC runs at its times only. A cycle that ends the
 // daemon (ErrNoDisk) is returned; other cycle errors were logged by it.
-func Run(ctx context.Context, c Config, now func() time.Time, sleep func(context.Context, time.Duration) bool,
-	cycle func(ctx context.Context) error, next func(at time.Time)) error {
+func Run(ctx context.Context, c Config, now func() time.Time, sleep func(context.Context, time.Duration, <-chan struct{}) Nap,
+	wake <-chan struct{}, cycle func(ctx context.Context) error, next func(at time.Time)) error {
 	due := now()
 	if c.Mode != DiskPressure {
 		due = c.Next(due)
 	}
+	var last time.Time // the end of the last cycle
 	for {
 		next(due)
 		for t := now(); t.Before(due); t = now() {
-			if !sleep(ctx, min(due.Sub(t), maxNap)) {
+			switch sleep(ctx, min(due.Sub(t), maxNap), wake) {
+			case Cancelled:
 				return nil
+			case Woken:
+				early := last.Add(EarlyGap)
+				if t := now(); t.After(early) {
+					early = t
+				}
+				if c.Mode == DiskPressure && early.Before(due) {
+					due = early
+					next(due)
+				}
 			}
 		}
 		if ctx.Err() != nil {
@@ -119,18 +145,21 @@ func Run(ctx context.Context, c Config, now func() time.Time, sleep func(context
 		if ctx.Err() != nil {
 			return nil
 		}
-		due = c.Next(now())
+		last = now()
+		due = c.Next(last)
 	}
 }
 
-// Sleep waits d, or until ctx is done: false then.
-func Sleep(ctx context.Context, d time.Duration) bool {
+// Sleep waits d, until wake fires, or until ctx is done.
+func Sleep(ctx context.Context, d time.Duration, wake <-chan struct{}) Nap {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-t.C:
-		return true
+		return Slept
+	case <-wake:
+		return Woken
 	case <-ctx.Done():
-		return false
+		return Cancelled
 	}
 }

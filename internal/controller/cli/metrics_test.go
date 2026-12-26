@@ -45,6 +45,7 @@ func mockDocker(t *testing.T, c scheduler.Config, written *[]string, writeErr er
 			History:      func() (executor.History, error) { return executor.ReadHistory(history) },
 			WriteMetrics: func(b []byte) error { *written = append(*written, string(b)); return writeErr },
 			MetricsFile:  "/state/orca/history/metrics.txt",
+			NewWatcher:   testWatcher(d, nil),
 		}, nil
 	}, d
 }
@@ -75,8 +76,8 @@ func TestMetricsCommand(t *testing.T) {
 // oneCycle makes orca daemon run exactly one cycle, then stop.
 func oneCycle(t *testing.T) {
 	old := schedule
-	schedule = func(ctx context.Context, _ scheduler.Config, _ func() time.Time, _ func(context.Context, time.Duration) bool,
-		cycle func(context.Context) error, _ func(time.Time)) error {
+	schedule = func(ctx context.Context, _ scheduler.Config, _ func() time.Time, _ func(context.Context, time.Duration, <-chan struct{}) scheduler.Nap,
+		_ <-chan struct{}, cycle func(context.Context) error, _ func(time.Time)) error {
 		return cycle(ctx)
 	}
 	t.Cleanup(func() { schedule = old })
@@ -116,8 +117,8 @@ func TestDaemonWritesMetrics(t *testing.T) {
 	t.Cleanup(func() { schedule = old })
 	written = nil
 	connect, d := mockDocker(t, daily, &written, nil)
-	schedule = func(ctx context.Context, _ scheduler.Config, _ func() time.Time, _ func(context.Context, time.Duration) bool,
-		cycle func(context.Context) error, _ func(time.Time)) error {
+	schedule = func(ctx context.Context, _ scheduler.Config, _ func() time.Time, _ func(context.Context, time.Duration, <-chan struct{}) scheduler.Nap,
+		_ <-chan struct{}, cycle func(context.Context) error, _ func(time.Time)) error {
 		if err := cycle(ctx); err != nil {
 			return err
 		}

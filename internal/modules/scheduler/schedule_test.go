@@ -93,22 +93,30 @@ type fakeClock struct {
 	naps   []time.Duration
 	jump   map[int]time.Duration // after nap n (1-based), the clock also jumps (a suspended machine)
 	cancel func()
-	stopAt int // cancel during this nap
+	stopAt int                   // cancel during this nap
+	wakeAt map[int]time.Duration // nap n is woken after this long
 }
 
 func (c *fakeClock) Now() time.Time { return c.now }
 
-func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) bool {
+func (c *fakeClock) Sleep(ctx context.Context, d time.Duration, _ <-chan struct{}) Nap {
 	if len(c.naps) > 10000 {
 		panic("the scheduler never reaches its due time")
 	}
 	c.naps = append(c.naps, d)
 	if len(c.naps) == c.stopAt {
 		c.cancel()
-		return false
+		return Cancelled
+	}
+	if w, ok := c.wakeAt[len(c.naps)]; ok && w < d {
+		c.now = c.now.Add(w)
+		return Woken
 	}
 	c.now = c.now.Add(d + c.jump[len(c.naps)])
-	return ctx.Err() == nil
+	if ctx.Err() != nil {
+		return Cancelled
+	}
+	return Slept
 }
 
 func TestRun(t *testing.T) {
@@ -125,7 +133,7 @@ func TestRun(t *testing.T) {
 		}
 		return nil
 	}
-	err := Run(ctx, Config{Mode: Daily, At: Clock{3, 0}}, clock.Now, clock.Sleep, cycle, func(at time.Time) { nexts = append(nexts, at) })
+	err := Run(ctx, Config{Mode: Daily, At: Clock{3, 0}}, clock.Now, clock.Sleep, nil, cycle, func(at time.Time) { nexts = append(nexts, at) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +169,7 @@ func TestRunAfterASuspend(t *testing.T) {
 		clock.stopAt = len(clock.naps) + 1
 		return nil
 	}
-	if err := Run(ctx, Config{Mode: Daily, At: Clock{3, 0}}, clock.Now, clock.Sleep, cycle, func(at time.Time) { nexts = append(nexts, at) }); err != nil {
+	if err := Run(ctx, Config{Mode: Daily, At: Clock{3, 0}}, clock.Now, clock.Sleep, nil, cycle, func(at time.Time) { nexts = append(nexts, at) }); err != nil {
 		t.Fatal(err)
 	}
 	if len(cycles) != 1 || !cycles[0].Equal(time.Date(2026, 12, 24, 9, 0, 0, 0, paris)) {
@@ -187,7 +195,7 @@ func TestRunDiskPressure(t *testing.T) {
 		}
 		return nil
 	}
-	err := Run(ctx, Config{Mode: DiskPressure, Interval: 5 * time.Minute}, clock.Now, clock.Sleep, cycle, func(time.Time) {})
+	err := Run(ctx, Config{Mode: DiskPressure, Interval: 5 * time.Minute}, clock.Now, clock.Sleep, nil, cycle, func(time.Time) {})
 	if !errors.Is(err, ErrNoDisk) {
 		t.Fatalf("err %v", err)
 	}
@@ -203,7 +211,69 @@ func TestRunStopsDuringACycle(t *testing.T) {
 	clock := &fakeClock{now: time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)}
 	n := 0
 	cycle := func(context.Context) error { n++; cancel(); return nil }
-	if err := Run(ctx, Config{Mode: DiskPressure, Interval: time.Minute}, clock.Now, clock.Sleep, cycle, func(time.Time) {}); err != nil || n != 1 || len(clock.naps) != 0 {
+	if err := Run(ctx, Config{Mode: DiskPressure, Interval: time.Minute}, clock.Now, clock.Sleep, nil, cycle, func(time.Time) {}); err != nil || n != 1 || len(clock.naps) != 0 {
 		t.Errorf("err %v, cycles %d, naps %v", err, n, clock.naps)
+	}
+}
+
+// In disk-pressure mode an early check comes when woken, EarlyGap after
+// the last cycle at the earliest; in the other modes a wake changes
+// nothing.
+func TestRunWakes(t *testing.T) {
+	start := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	ctx, cancel := context.WithCancel(context.Background())
+	// Interval 15m; naps last a minute at most (maxNap). Cycle 1 at 10:00.
+	// Nap 1 woken at 10:00:20: due moves to 10:01 (EarlyGap), cycle 2
+	// then. Naps 3-6 reach 10:05, nap 7 is woken 30s in: cycle 3 at once.
+	clock := &fakeClock{now: start, cancel: cancel, wakeAt: map[int]time.Duration{1: 20 * time.Second, 7: 30 * time.Second}}
+	var cycles, nexts []time.Time
+	cycle := func(context.Context) error {
+		cycles = append(cycles, clock.now)
+		if len(cycles) == 3 {
+			clock.stopAt = len(clock.naps) + 1
+		}
+		return nil
+	}
+	if err := Run(ctx, Config{Mode: DiskPressure, Interval: 15 * time.Minute}, clock.Now, clock.Sleep, make(chan struct{}), cycle,
+		func(at time.Time) { nexts = append(nexts, at) }); err != nil {
+		t.Fatal(err)
+	}
+	want := []time.Time{start, start.Add(time.Minute), start.Add(5*time.Minute + 30*time.Second)}
+	if len(cycles) != 3 || !cycles[0].Equal(want[0]) || !cycles[1].Equal(want[1]) || !cycles[2].Equal(want[2]) {
+		t.Errorf("cycles %v, want %v", cycles, want)
+	}
+	if len(nexts) != 6 || !nexts[2].Equal(start.Add(time.Minute)) { // 10:00, 10:15, early 10:01, 10:16, early 10:05:30, 10:20:30
+		t.Errorf("nexts %v", nexts)
+	}
+
+	// Daily: woken, it runs as it would have, at 03:00 only.
+	daily := func(wakeAt map[int]time.Duration) []time.Time {
+		ctx, cancel := context.WithCancel(context.Background())
+		clock = &fakeClock{now: start, cancel: cancel, wakeAt: wakeAt}
+		cycles = nil
+		if err := Run(ctx, Config{Mode: Daily, At: Clock{3, 0}}, clock.Now, clock.Sleep, make(chan struct{}), cycle, func(time.Time) {}); err != nil {
+			t.Fatal(err)
+		}
+		return cycles
+	}
+	plain, woken := daily(nil), daily(map[int]time.Duration{1: time.Second, 2: time.Second})
+	if len(woken) != 3 || !woken[0].Equal(plain[0]) || !woken[0].After(start.Add(12*time.Hour)) {
+		t.Errorf("daily cycles woken %v, plain %v", woken, plain)
+	}
+}
+
+func TestSleep(t *testing.T) {
+	wake := make(chan struct{}, 1)
+	if n := Sleep(context.Background(), time.Millisecond, wake); n != Slept {
+		t.Errorf("elapsed: %v", n)
+	}
+	wake <- struct{}{}
+	if n := Sleep(context.Background(), time.Hour, wake); n != Woken {
+		t.Errorf("woken: %v", n)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if n := Sleep(ctx, time.Hour, nil); n != Cancelled {
+		t.Errorf("cancelled: %v", n)
 	}
 }

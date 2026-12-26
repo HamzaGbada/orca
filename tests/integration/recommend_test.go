@@ -60,8 +60,18 @@ func TestRecommendOnRealDocker(t *testing.T) {
 		len(persistent[0].Written) != 1 || persistent[0].Written[0] != (recommend.Dir{Path: "/var/lib/redis/dump.rdb", Changes: 1}) {
 		t.Errorf("persistent: %+v, want /var/lib/redis only (/var/lib/mysql is a volume)", persistent)
 	}
-	if len(large) != 1 || large[0].WritableLayer < 3<<20 || large[0].ImageSize != 1<<20 {
-		t.Errorf("large: %+v, want the 3MB writable layer over the 1MB image", large)
+	// The image's size is Docker's: its 1MB layer on overlay2, about twice
+	// that on the containerd image store (the stored layer and its
+	// unpacked snapshot), as on the CI runner.
+	var imageSize int64
+	for _, img := range inv.Images {
+		if img.ID == w.image {
+			imageSize = img.Size
+		}
+	}
+	if len(large) != 1 || large[0].WritableLayer < 3<<20 || large[0].ImageSize != imageSize || imageSize < 1<<20 ||
+		large[0].WritableLayer < imageSize {
+		t.Errorf("large: %+v, want the 3MB+ writable layer over the image (%d bytes)", large, imageSize)
 	}
 	t.Logf("%d containers checked, %d recommendations, %d warnings", r.Checked, len(r.Recommendations), len(r.Warnings))
 

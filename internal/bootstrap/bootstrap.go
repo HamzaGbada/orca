@@ -4,7 +4,9 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,6 +28,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/layers"
 	"github.com/HamzaGbada/orca/internal/modules/recommend"
 	"github.com/HamzaGbada/orca/internal/modules/storage"
+	"github.com/HamzaGbada/orca/internal/modules/usage"
 )
 
 // Connect loads the configuration, connects to the Docker daemon and builds
@@ -60,10 +63,12 @@ type Docker interface {
 // cfg. Connect uses it on the Docker daemon; tests on the in-memory one.
 func Wire(cfg config.Config, dc Docker) *cli.Services {
 	fs := filesystem.Measurer{}
+	usageFile := filepath.Join(string(history(cfg)), usage.FileName)
 	opts := inventory.Options{
 		Disk:          cfg.Disk,
 		LargeLogBytes: cfg.LargeLogBytes,
 		Volumes:       cfg.Volumes,
+		Usage:         func() (usage.Memory, error) { return readUsage(usageFile) },
 	}
 	collector := inventory.NewCollector(dc, fs, filesystem.LayerDB{}, opts)
 	// Planning (orca plan, gc, explain, daemon, and the executor's fresh
@@ -111,11 +116,29 @@ func Wire(cfg config.Config, dc Docker) *cli.Services {
 		History:      func() (executor.History, error) { return executor.ReadHistory(history(cfg)) },
 		WriteMetrics: func(text []byte) error { return history(cfg).Replace(metricsFile, text) },
 		MetricsFile:  filepath.Join(string(history(cfg)), metricsFile),
+		UsageFile:    usageFile,
+		// An unreadable usage file is started over: it only ever adds uses.
+		NewWatcher: func(log *slog.Logger, wake chan<- struct{}) *usage.Watcher {
+			mem, err := readUsage(usageFile)
+			if err != nil {
+				log.Warn("usage file unreadable; starting over", "error", err)
+			}
+			return usage.NewWatcher(dc, mem, func(b []byte) error { return history(cfg).Replace(usage.FileName, b) }, log, wake)
+		},
 		// No Remover: recovery never deletes.
 		Recover: func(ctx context.Context, version string) ([]executor.Recovery, error) {
 			return executor.Recover(ctx, history(cfg), executor.NewInspector(dc), version, time.Now)
 		},
 	}
+}
+
+// readUsage reads what orca daemon recorded; no file is nothing recorded.
+func readUsage(path string) (usage.Memory, error) {
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return usage.Memory{}, err
+	}
+	return usage.Parse(data)
 }
 
 // metricsFile is the metrics file orca daemon keeps next to the audit logs.

@@ -14,6 +14,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/recommend"
 	"github.com/HamzaGbada/orca/internal/modules/scheduler"
 	"github.com/HamzaGbada/orca/internal/modules/storage"
+	usagerec "github.com/HamzaGbada/orca/internal/modules/usage"
 )
 
 const (
@@ -65,6 +67,10 @@ type Services struct {
 	// MetricsFile.
 	WriteMetrics func(text []byte) error
 	MetricsFile  string
+	// NewWatcher returns orca daemon's usage watcher, continuing the
+	// usage file at UsageFile; wake, when not nil, gets early disk checks.
+	NewWatcher func(log *slog.Logger, wake chan<- struct{}) *usagerec.Watcher
+	UsageFile  string
 	// Scheduler is when orca daemon runs GC; Disk, the pressure thresholds.
 	Scheduler scheduler.Config
 	Disk      pressure.Thresholds

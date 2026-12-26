@@ -63,6 +63,7 @@ type Docker struct {
 	networks   []engine.Network
 	cache      []engine.CacheRecord
 	events     []engine.Event
+	notify     chan struct{}      // closed at the next event (WatchEvents)
 	fail       map[string][]error // the next removals naming it fail with these, in turn
 	down       error              // every call fails with it
 	seq        int                // for anonymous volume names
@@ -82,6 +83,28 @@ func New() *Docker {
 // emit logs an event now. Callers hold mu.
 func (d *Docker) emit(typ, action, actor string) {
 	d.events = append(d.events, engine.Event{Type: typ, Action: action, ActorID: actor, Time: time.Now()})
+	d.signal()
+}
+
+// signal wakes the event watchers. Callers hold mu.
+func (d *Docker) signal() {
+	if d.notify != nil {
+		close(d.notify)
+		d.notify = nil
+	}
+}
+
+// Emit logs ev, as the daemon would on something no other method does
+// (a container start, a volume mount...); a zero Time is now. Events must
+// come in time order.
+func (d *Docker) Emit(ev engine.Event) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if ev.Time.IsZero() {
+		ev.Time = time.Now()
+	}
+	d.events = append(d.events, ev)
+	d.signal()
 }
 
 // AddImage adds an image made of layers, bottom first. A zero Size is the
@@ -183,6 +206,7 @@ func (d *Docker) Unavailable(err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.down = err
+	d.signal()
 }
 
 // BeforeRemove calls f with the resource named at the start of every
@@ -412,6 +436,7 @@ func (d *Docker) ContainerDetails(_ context.Context, id string) (engine.Containe
 		return engine.ContainerDetails{}, fmt.Errorf("inspect container %s: %w", id, engine.ErrNotFound)
 	}
 	det := d.containers[i].details
+	det.ImageID = d.containers[i].ImageID
 	det.LogOptions = maps.Clone(det.LogOptions)
 	return det, nil
 }
@@ -502,6 +527,43 @@ func (d *Docker) Events(_ context.Context, since, until time.Time) ([]engine.Eve
 		}
 	}
 	return out, nil
+}
+
+// WatchEvents replays the events logged from since (zero: none), then
+// waits for new ones, until ctx is done or the daemon is unavailable.
+func (d *Docker) WatchEvents(ctx context.Context, since time.Time, handle func(engine.Event)) error {
+	d.mu.Lock()
+	next := len(d.events)
+	if !since.IsZero() {
+		next = 0
+		for next < len(d.events) && d.events[next].Time.Before(since) {
+			next++
+		}
+	}
+	d.mu.Unlock()
+	for {
+		d.mu.Lock()
+		if d.down != nil {
+			err := d.down
+			d.mu.Unlock()
+			return err
+		}
+		evs := slices.Clone(d.events[next:])
+		next = len(d.events)
+		if d.notify == nil {
+			d.notify = make(chan struct{})
+		}
+		wait := d.notify
+		d.mu.Unlock()
+		for _, ev := range evs {
+			handle(ev)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-wait:
+		}
+	}
 }
 
 func (d *Docker) Close() error { return nil }

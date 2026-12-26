@@ -92,7 +92,7 @@ func (c *Client) ContainerDetails(ctx context.Context, containerID string) (engi
 	}
 
 	ct := res.Container
-	d := engine.ContainerDetails{LogPath: ct.LogPath}
+	d := engine.ContainerDetails{ImageID: ct.Image, LogPath: ct.LogPath}
 	if ct.State != nil {
 		d.StartedAt = parseTime(ct.State.StartedAt)
 		d.FinishedAt = parseTime(ct.State.FinishedAt)

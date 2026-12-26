@@ -19,6 +19,7 @@ import (
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/cli/cli/connhelper"
+	"github.com/moby/moby/api/types/events"
 	"github.com/moby/moby/client"
 
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
@@ -150,18 +151,44 @@ func (c *Client) Info(ctx context.Context) (engine.DaemonInfo, error) {
 	}, nil
 }
 
+func unix(t time.Time) string { return fmt.Sprintf("%d.%09d", t.Unix(), t.Nanosecond()) }
+
+func event(m events.Message) engine.Event {
+	t := time.Unix(0, m.TimeNano)
+	if m.TimeNano == 0 {
+		t = time.Unix(m.Time, 0)
+	}
+	return engine.Event{Type: string(m.Type), Action: string(m.Action), ActorID: m.Actor.ID, Time: t, Attributes: m.Actor.Attributes}
+}
+
+func (c *Client) WatchEvents(ctx context.Context, since time.Time, handle func(engine.Event)) error {
+	var opts client.EventsListOptions
+	if !since.IsZero() {
+		opts.Since = unix(since)
+	}
+	res := c.api.Events(ctx, opts)
+	for {
+		select {
+		case m := <-res.Messages:
+			handle(event(m))
+		case err := <-res.Err:
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("docker events: %w", err)
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
 func (c *Client) Events(ctx context.Context, since, until time.Time) ([]engine.Event, error) {
-	unix := func(t time.Time) string { return fmt.Sprintf("%d.%09d", t.Unix(), t.Nanosecond()) }
 	res := c.api.Events(ctx, client.EventsListOptions{Since: unix(since), Until: unix(until)})
 	var out []engine.Event
 	for {
 		select {
 		case m := <-res.Messages:
-			t := time.Unix(0, m.TimeNano)
-			if m.TimeNano == 0 {
-				t = time.Unix(m.Time, 0)
-			}
-			out = append(out, engine.Event{Type: string(m.Type), Action: string(m.Action), ActorID: m.Actor.ID, Time: t})
+			out = append(out, event(m))
 		case err := <-res.Err:
 			if errors.Is(err, io.EOF) { // the daemon closes the stream at until
 				return out, nil

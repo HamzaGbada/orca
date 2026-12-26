@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/discovery"
 	"github.com/HamzaGbada/orca/internal/modules/layers"
 	"github.com/HamzaGbada/orca/internal/modules/pressure"
+	"github.com/HamzaGbada/orca/internal/modules/usage"
 	"github.com/HamzaGbada/orca/internal/modules/volumes"
 )
 
@@ -378,5 +380,39 @@ func TestCollectSkipInodes(t *testing.T) {
 	c = NewCollector(newFake(), fakeFS{}, nil, Options{Disk: pressure.DefaultThresholds, LargeLogBytes: 100_000_000, Volumes: volumes.DefaultPolicy, SkipInodes: true})
 	if inv, _ = c.Collect(context.Background()); inv.Volumes[0].Inodes != -1 || inv.Volumes[0].Size != 1000 {
 		t.Errorf("as root: inodes %d (want -1), size %d (still from Docker)", inv.Volumes[0].Inodes, inv.Volumes[0].Size)
+	}
+}
+
+// Usage orca daemon recorded on this daemon is added: uses, and a later
+// last use for a volume (its container is gone); never an earlier one.
+// Usage recorded on another daemon is not; an unreadable file is a warning.
+func TestCollectAppliesUsage(t *testing.T) {
+	recorded := usage.Memory{Daemon: "daemon-1",
+		Images:  map[string]usage.Record{"sha256:app": {LastUsed: t0.Add(-time.Hour), Uses: 4}},
+		Volumes: map[string]usage.Record{"scratch": {LastUsed: t0.Add(-time.Hour), Uses: 2}, "db": {LastUsed: t0.Add(-1000 * time.Hour), Uses: 9}}}
+	collect := func(mem usage.Memory, err error) Inventory {
+		t.Helper()
+		c := NewCollector(newFake(), fakeFS{}, nil, Options{Disk: pressure.DefaultThresholds, Volumes: volumes.DefaultPolicy,
+			Usage: func() (usage.Memory, error) { return mem, err }})
+		inv, cerr := c.Collect(context.Background())
+		if cerr != nil {
+			t.Fatal(cerr)
+		}
+		return inv
+	}
+	inv := collect(recorded, nil)
+	db, scratch := inv.Volumes[0], inv.Volumes[1]
+	if inv.Images[0].Usage != recorded.Images["sha256:app"] || scratch.Usage.Uses != 2 || !scratch.LastUsed.Equal(t0.Add(-time.Hour)) ||
+		db.Usage.Uses != 9 || db.LastUsed.Before(t0) {
+		t.Errorf("image %+v; scratch %+v at %v; db %+v at %v", inv.Images[0].Usage, scratch.Usage, scratch.LastUsed, db.Usage, db.LastUsed)
+	}
+
+	recorded.Daemon = "daemon-2"
+	if inv := collect(recorded, nil); inv.Images[0].Usage.Uses != 0 || !inv.Volumes[1].LastUsed.IsZero() {
+		t.Errorf("another daemon's usage applied: %+v", inv.Images[0].Usage)
+	}
+	inv = collect(usage.Memory{}, errors.New("usage.json: version 2, want 1"))
+	if !strings.Contains(strings.Join(inv.Warnings, "\n"), "usage recorded by orca daemon not read: usage.json: version 2, want 1") {
+		t.Errorf("warnings %v", inv.Warnings)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/layers"
 	"github.com/HamzaGbada/orca/internal/modules/pressure"
 	"github.com/HamzaGbada/orca/internal/modules/project"
+	"github.com/HamzaGbada/orca/internal/modules/usage"
 	"github.com/HamzaGbada/orca/internal/modules/volumes"
 	"github.com/HamzaGbada/orca/internal/shared/labels"
 )
@@ -33,6 +34,8 @@ type Options struct {
 	// volume (root only). Planning never uses inode counts; only orca
 	// volumes and orca inventory show them.
 	SkipInodes bool
+	// Usage reads what orca daemon recorded (usage.json); nil: nothing.
+	Usage func() (usage.Memory, error)
 }
 
 // Collector produces inventory snapshots.
@@ -137,6 +140,9 @@ func (c *Collector) collectOnce(ctx context.Context) (Inventory, error) {
 		return inv, err
 	}
 	inv.Volumes = c.volumes(ctx, rawVolumes, volumeUsage, inv.Containers, info.Local(), w)
+	if c.opts.Usage != nil {
+		c.applyUsage(info.ID, &inv, w)
+	}
 	inv.BindMounts = bindMounts(inv.Containers)
 	for _, r := range cache {
 		inv.BuildCache = append(inv.BuildCache, CacheEntry{CacheRecord: r, Reclaimable: !r.InUse && !r.Shared})
@@ -342,6 +348,28 @@ func (c *Collector) volumes(ctx context.Context, raw []engine.Volume, usage map[
 		out = append(out, vol)
 	}
 	return out
+}
+
+// applyUsage adds what orca daemon recorded on this daemon: the uses of
+// images and volumes, and a volume's later last use (a container gone
+// since). It only adds uses, never removes one.
+func (c *Collector) applyUsage(daemon string, inv *Inventory, w *warnings) {
+	mem, err := c.opts.Usage()
+	if err != nil {
+		w.add(fmt.Sprintf("usage recorded by orca daemon not read: %v", err))
+		return
+	}
+	if mem.Daemon != daemon {
+		return
+	}
+	for i := range inv.Images {
+		inv.Images[i].Usage = mem.Images[inv.Images[i].ID]
+	}
+	for i := range inv.Volumes {
+		v := &inv.Volumes[i]
+		v.Usage = mem.Volumes[v.Name]
+		v.LastUsed = latest(v.LastUsed, v.Usage.LastUsed)
+	}
 }
 
 func (c *Collector) measureInodes(ctx context.Context, v *Volume, w *warnings) {

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/HamzaGbada/orca/internal/modules/graph"
+	"github.com/HamzaGbada/orca/internal/modules/usage"
 )
 
 // Status of a resource in an analysis.
@@ -40,6 +41,8 @@ type Explanation struct {
 	// Heat is the usage tier of a container, image, volume or build cache
 	// record, kept or not.
 	Heat *HeatInfo `json:"heat,omitempty"`
+	// Usage is what orca daemon recorded of an image or volume.
+	Usage *usage.Record `json:"usage,omitempty"`
 	// Selection is where a candidate stands in the deletion set, when one
 	// was computed.
 	Selection string `json:"selection,omitempty"`
@@ -137,6 +140,9 @@ func (a *Analysis) Explain(id string) (Explanation, error) {
 	if heated(r.typ) {
 		h := a.ix.heat(r, a.policy)
 		e.Heat = &h
+	}
+	if u := recorded(r); u != (usage.Record{}) {
+		e.Usage = &u
 	}
 
 	if c := a.cands[id]; c != nil {
@@ -258,4 +264,15 @@ func dedupe(ss []string) []string {
 		out = appendUnique(out, s)
 	}
 	return out
+}
+
+// recorded is what orca daemon recorded of an image or volume.
+func recorded(r *resource) usage.Record {
+	switch r.typ {
+	case Image:
+		return r.image.Usage
+	case Volume:
+		return r.volume.Usage
+	}
+	return usage.Record{}
 }
