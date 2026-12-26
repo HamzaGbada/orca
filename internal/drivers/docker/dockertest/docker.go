@@ -43,6 +43,8 @@ type image struct {
 type container struct {
 	engine.Container
 	details engine.ContainerDetails
+	changes []engine.Change
+	files   map[string]engine.PathStat
 }
 
 type volume struct {
@@ -349,6 +351,54 @@ func (d *Docker) ImageHistory(_ context.Context, id string) ([]int64, error) {
 		sizes = append(sizes, l.Size)
 	}
 	return sizes, nil
+}
+
+// SetChanges sets what a container changed in its writable layer.
+func (d *Docker) SetChanges(id string, changes ...engine.Change) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.containers[d.container(id)].changes = changes
+}
+
+// SetFile makes ContainerStat describe path in container id.
+func (d *Docker) SetFile(id, path string, st engine.PathStat) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	c := d.containers[d.container(id)]
+	if c.files == nil {
+		c.files = map[string]engine.PathStat{}
+	}
+	c.files[path] = st
+}
+
+func (d *Docker) ContainerStat(_ context.Context, id, path string) (engine.PathStat, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.down != nil {
+		return engine.PathStat{}, d.down
+	}
+	i := d.container(id)
+	if i < 0 {
+		return engine.PathStat{}, fmt.Errorf("stat %s in container %s: %w", path, id, engine.ErrNotFound)
+	}
+	st, ok := d.containers[i].files[path]
+	if !ok {
+		return engine.PathStat{}, fmt.Errorf("stat %s in container %s: %w", path, id, engine.ErrNotFound)
+	}
+	return st, nil
+}
+
+func (d *Docker) ContainerChanges(_ context.Context, id string) ([]engine.Change, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.down != nil {
+		return nil, d.down
+	}
+	i := d.container(id)
+	if i < 0 {
+		return nil, fmt.Errorf("container changes %s: %w", id, engine.ErrNotFound)
+	}
+	return slices.Clone(d.containers[i].changes), nil
 }
 
 func (d *Docker) ContainerDetails(_ context.Context, id string) (engine.ContainerDetails, error) {

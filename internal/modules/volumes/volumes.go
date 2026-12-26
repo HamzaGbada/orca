@@ -10,6 +10,7 @@ package volumes
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
@@ -31,6 +32,36 @@ const (
 	// local volume bound to a host directory, or a non-local driver (NFS,
 	// cloud storage...). Orca never treats them as candidates.
 	External Kind = "external"
+)
+
+// Type is a volume's type among the six Orca reports (07 §4.1). Unlike
+// Kind, it says what the data is for: persistent and temporary come from
+// labels; bind mounts are not Docker volumes and are only reported.
+type Type string
+
+const (
+	TypePersistent Type = "persistent" // label orca.gc.persistent
+	TypeExternal   Type = "external"   // Kind External
+	TypeTemporary  Type = "temporary"  // label orca.gc.temporary
+	TypeAnonymous  Type = "anonymous"
+	TypeNamed      Type = "named" // named and Compose volumes
+	TypeBind       Type = "bind"  // a bind mount: not a volume, never collected
+)
+
+// Types are the volume types, in precedence order (a volume has the first
+// that applies), then bind mounts.
+var Types = []Type{TypePersistent, TypeExternal, TypeTemporary, TypeAnonymous, TypeNamed, TypeBind}
+
+// Rule is the default policy of a volume type (volumes.types.<type>).
+type Rule string
+
+const (
+	// RuleCandidate: once no container uses it, a GC candidate.
+	RuleCandidate Rule = "candidate"
+	// RuleReview: once unused, it needs human review.
+	RuleReview Rule = "review"
+	// RuleProtect: always protected, used or not.
+	RuleProtect Rule = "protect"
 )
 
 // State is the safety classification of a volume, in precedence order.
@@ -59,6 +90,9 @@ type Policy struct {
 	ProtectedPatterns []string
 	// ProtectedProjects protect every volume of these projects.
 	ProtectedProjects []string
+	// Types override the default rules of volume types (DefaultTypes);
+	// bind mounts have none.
+	Types map[Type]Rule
 }
 
 // DefaultPolicy protects common database data directories and volumes named
@@ -66,6 +100,19 @@ type Policy struct {
 var DefaultPolicy = Policy{
 	ProtectedPaths:    []string{"/var/lib/postgresql", "/var/lib/mysql"},
 	ProtectedPatterns: []string{"*_production", "*_backup"},
+}
+
+// DefaultTypes are the default rules: disposable anonymous and temporary
+// volumes become candidates, named and external ones need review,
+// persistent ones are protected.
+func DefaultTypes() map[Type]Rule {
+	return map[Type]Rule{
+		TypePersistent: RuleProtect,
+		TypeExternal:   RuleReview,
+		TypeTemporary:  RuleCandidate,
+		TypeAnonymous:  RuleCandidate,
+		TypeNamed:      RuleReview,
+	}
 }
 
 // Validate checks that paths are absolute and patterns are well-formed.
@@ -80,6 +127,21 @@ func (p Policy) Validate() error {
 			return fmt.Errorf("protected pattern %q: %w", pat, err)
 		}
 	}
+	for t, r := range p.Types {
+		key := "volumes.types." + string(t)
+		switch {
+		case t == TypeBind:
+			return fmt.Errorf("%s: bind mounts are never collected and take no rule", key)
+		case !slices.Contains(Types, t):
+			return fmt.Errorf("%s: unknown volume type (persistent, external, temporary, anonymous, named)", key)
+		case r != RuleCandidate && r != RuleReview && r != RuleProtect:
+			return fmt.Errorf("%s: %q is not candidate, review or protect", key, r)
+		case t == TypePersistent && r != RuleProtect:
+			return fmt.Errorf("%s: persistent volumes are always protected", key)
+		case (t == TypeNamed || t == TypeExternal) && r == RuleCandidate:
+			return fmt.Errorf("%s: %s volumes may hold data found nowhere else and are never candidates on their own (review or protect)", key, t)
+		}
+	}
 	return nil
 }
 
@@ -92,9 +154,13 @@ type Mount struct {
 
 // Classification is the safety verdict for one volume.
 type Classification struct {
-	Kind    Kind
-	State   State
-	Project project.Ref
+	Kind Kind
+	Type Type
+	// Disposable is true when the type's rule makes it a candidate once
+	// no container uses it.
+	Disposable bool
+	State      State
+	Project    project.Ref
 	// Root is true when the volume is a GC root: protected, or mounted by a
 	// live container.
 	Root bool
@@ -106,6 +172,9 @@ type Classification struct {
 // mount it.
 func Classify(v engine.Volume, mounts []Mount, p Policy) Classification {
 	c := Classification{Kind: kindOf(v), Project: project.Resolve(v.Labels)}
+	c.Type = typeOf(v, c.Kind)
+	rule := p.Rule(c.Type)
+	c.Disposable = rule == RuleCandidate
 
 	var protect []string
 	if labels.Protective(v.Labels, labels.Protected) {
@@ -121,6 +190,9 @@ func Classify(v engine.Volume, mounts []Mount, p Policy) Classification {
 		if ok, _ := path.Match(pat, v.Name); ok {
 			protect = append(protect, fmt.Sprintf("name matches protected pattern %q", pat))
 		}
+	}
+	if rule == RuleProtect && c.Type != TypePersistent { // the label is the reason
+		protect = append(protect, fmt.Sprintf("%s volume, protected by volumes.types.%s: protect", c.Type, c.Type))
 	}
 	for _, proj := range p.ProtectedProjects {
 		if c.Project.Name == proj {
@@ -152,20 +224,48 @@ func Classify(v engine.Volume, mounts []Mount, p Policy) Classification {
 	case len(mounts) > 0:
 		c.State = Referenced
 		c.Reasons = []string{fmt.Sprintf("used by %d container(s)", len(mounts))}
-	case c.Kind == External:
+	case c.Type == TypeExternal:
 		c.State = Unreferenced
 		c.Reasons = []string{"unused, but its data lives outside Docker-managed storage"}
-	case labels.Enabled(v.Labels, labels.Temporary):
-		c.State = Candidate
-		c.Reasons = []string{"unused and labelled " + labels.Temporary}
-	case c.Kind == Anonymous:
-		c.State = Candidate
-		c.Reasons = []string{"unused anonymous volume"}
-	default:
+	case c.Type == TypeNamed:
 		c.State = Unreferenced
 		c.Reasons = []string{fmt.Sprintf("unused %s volume; may hold persistent data, needs review", c.Kind)}
+	case !c.Disposable:
+		c.State = Unreferenced
+		c.Reasons = []string{fmt.Sprintf("unused %s volume; needs review (volumes.types.%s: review)", c.Type, c.Type)}
+	case c.Type == TypeTemporary:
+		c.State = Candidate
+		c.Reasons = []string{"unused and labelled " + labels.Temporary}
+	default:
+		c.State = Candidate
+		c.Reasons = []string{"unused anonymous volume"}
 	}
 	return c
+}
+
+// Rule is the rule of a volume type: volumes.types, else the default.
+func (p Policy) Rule(t Type) Rule {
+	if r, ok := p.Types[t]; ok {
+		return r
+	}
+	return DefaultTypes()[t]
+}
+
+// typeOf is the first type that applies, in Types order. External comes
+// before temporary: a label can't make data outside Docker disposable.
+func typeOf(v engine.Volume, k Kind) Type {
+	switch {
+	case labels.Protective(v.Labels, labels.Persistent):
+		return TypePersistent
+	case k == External:
+		return TypeExternal
+	case labels.Enabled(v.Labels, labels.Temporary):
+		return TypeTemporary
+	case k == Anonymous:
+		return TypeAnonymous
+	default:
+		return TypeNamed
+	}
 }
 
 func kindOf(v engine.Volume) Kind {

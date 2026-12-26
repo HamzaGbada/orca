@@ -27,12 +27,16 @@ var readOnlyDockerCalls = map[string]bool{
 	"ImageList":        true,
 	"ImageInspect":     true,
 	"ContainerInspect": true,
+	"ContainerDiff":    true, // GET /containers/{id}/changes
 	"ImageHistory":     true,
 	"VolumeList":       true,
 	"NetworkList":      true,
 	"DiskUsage":        true,
 	"Events":           true, // past events in a bounded window: read-only (ADR 0002)
 	"Close":            true,
+
+	// A stat only: HEAD /containers/{id}/archive returns no content.
+	"ContainerStatPath": true,
 }
 
 type goFile struct {

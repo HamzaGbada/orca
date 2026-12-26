@@ -2,10 +2,13 @@ package gc
 
 import (
 	"bytes"
+	"fmt"
 	"math/rand"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/HamzaGbada/orca/internal/modules/volumes"
 	"github.com/HamzaGbada/orca/internal/shared/duration"
 )
 
@@ -357,4 +360,37 @@ func TestKeepLatest(t *testing.T) {
 			t.Errorf("keep_latest 0, %s: %s, want SAFE", id, got)
 		}
 	}
+}
+
+// volumes.types decides what an unused volume becomes in the plan: a
+// review rule sends a disposable type to REVIEW, protect makes it a
+// protected root; classes follow, never the other way round.
+func TestVolumeTypeRules(t *testing.T) {
+	f := newFixture().
+		volume(hexName64("a")).
+		volume("scratch", "orca.gc.temporary", "true").
+		volume("data")
+	a := analyze(t, f.build(), noReview())
+	for id, want := range map[string]Class{"volume:" + hexName64("a"): Safe, "volume:scratch": Safe, "volume:data": Review} {
+		if got := class(a, id); got != want {
+			t.Errorf("defaults, %s: %s, want %s", id, got, want)
+		}
+	}
+
+	f.volumePolicy.Types = map[volumes.Type]volumes.Rule{volumes.TypeAnonymous: volumes.RuleReview, volumes.TypeTemporary: volumes.RuleProtect, volumes.TypeNamed: volumes.RuleProtect}
+	a = analyze(t, f.build(), noReview())
+	c := a.cand("volume:" + hexName64("a"))
+	if c.Class != Review || c.Summary != "anonymous volume, review required by volumes.types.anonymous" {
+		t.Errorf("anonymous under review: %s %q", c.Class, c.Summary)
+	}
+	for _, id := range []string{"volume:scratch", "volume:data"} {
+		if c := a.cand(id); c.Class != Protected || !containsText(c.Reasons, "protected by volumes.types.") {
+			t.Errorf("%s under protect: %s %v", id, c.Class, c.Reasons)
+		}
+	}
+}
+
+// hexName64 is a generated-looking anonymous volume name.
+func hexName64(seed string) string {
+	return strings.Repeat(fmt.Sprintf("%x", seed[0]), 32)
 }

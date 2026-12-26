@@ -24,6 +24,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/inventory"
 	"github.com/HamzaGbada/orca/internal/modules/layers"
+	"github.com/HamzaGbada/orca/internal/modules/recommend"
 	"github.com/HamzaGbada/orca/internal/modules/storage"
 )
 
@@ -84,6 +85,7 @@ func Wire(cfg config.Config, dc Docker) *cli.Services {
 
 		Budgets:        cfg.Budgets,
 		BudgetPriority: cfg.BudgetPriority,
+		Recommend:      recommend.NewService(dc, recommend.Options{LargeLayer: cfg.LargeWritableLayer, CoWFile: cfg.CoWFileLarge, DataPaths: cfg.Volumes.ProtectedPaths}),
 
 		// The Remover reaches the executor only when a deleting run asks
 		// for one (ADR 0002, rule 4).

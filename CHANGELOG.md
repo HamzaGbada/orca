@@ -46,6 +46,50 @@ change CLI output and JSON fields.
   (by creation time) of each repository, those in use counting toward N.
   `docs/gc-planning.md` maps the guide's image policies (keep tagged,
   keep production, remove unused after, ...) onto Orca's settings.
+- **`orca recommend`** (and `--json`): volume recommendations, advice
+  only, Orca never moves data. "This data appears persistent": a container
+  writes under a database or broker data directory (built-in list, plus
+  `volumes.protected_paths`) that no mount covers, so a named volume is
+  recommended. "Large generated data": a writable layer at least
+  `recommend.writable_layer_large` (default 1GB) and at least its image's
+  size, so a bind mount or volume is recommended. Each shows the
+  directories written most. It reads Docker's change list (`docker diff`,
+  read-only, no root). `orca report` counts the containers with a large
+  writable layer (`Large writable: N (orca recommend)`).
+- **Copy-on-write diagnostics** in `orca recommend`: "large files of its
+  image were modified (copy-on-write)", for files of the image a container
+  modified of at least `recommend.cow_file_large` (default 100MB), in
+  containers whose writable layer is at least that size. Up to 100
+  modified files per container are sized through Docker's read-only stat
+  call (`HEAD /containers/{id}/archive`, new read-only engine call
+  `ContainerStat`, no root). A volume or bind mount is recommended for
+  mutable large data. Recommendations also count the files of its image a
+  container deleted (whiteouts), which still take space in the image.
+- **Whiteout guarantee**: `tests/readonly_test.go` now also rejects calls
+  that create device files (mknod) or set or remove extended attributes,
+  so no code can create, change or remove a whiteout; docs/storage-model.md
+  explains how whiteouts enter size accounting.
+- **Build cache lifecycle**: `orca cache` lists build cache records with
+  their lifecycle stage (created, used, stale, dead) and why, and totals per
+  stage and per category; `orca report` adds a `Lifecycle` line. A record
+  is dead when not used for `gc.build_cache.dead_after` (30d), or outside
+  its retention and never reused, unless a record depending on it isn't.
+  `gc.build_cache.max_age.<category>` replaces `gc.build_cache_retention`
+  for one category; `gc.build_cache.priority` (default source.local 1,
+  exec.cachemount 2, regular 3, frontend 4) orders removal. In plans, build
+  cache candidates are ordered dead first, then by priority, among their own
+  positions; classes don't change. Plans record the new keys, and build
+  cache candidates carry `lifecycle` and `cache_priority`. See
+  docs/build-cache.md.
+- **Volume types**: every volume has a type, persistent (label
+  `orca.gc.persistent`), external, temporary (label `orca.gc.temporary`),
+  anonymous or named; bind mounts are counted as type bind. `orca volumes`
+  shows a TYPE column and totals per type (on stderr), `orca report` the
+  counts per type, and JSON a `Type`. `volumes.types.<type>: candidate |
+  review | protect` sets what an unused volume of a type becomes; the
+  defaults are the behaviour so far. Persistent volumes are always
+  protected, named and external ones can never be candidates; other values
+  are configuration errors.
 
 ### Changed
 

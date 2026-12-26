@@ -70,6 +70,11 @@ func TestEndToEndCycleOnMockDocker(t *testing.T) {
 		t.Errorf("orca report:\n%s", out)
 	}
 
+	// The build cache, wired to the configured policy.
+	if out, _ := orca(nil, "cache"); !strings.Contains(out, "cache1   regular   dead        50B    0      2 months ago   0         last used 60 days ago, beyond the 30d dead_after") {
+		t.Errorf("orca cache:\n%s", out)
+	}
+
 	// Dry run: the plan, nothing written, nothing removed.
 	out, _ = orca(nil, "gc", "--dry-run", "--all", "--include-review")
 	for _, want := range []string{"ORCA GC PLAN", "DELETION SET", "frees 2.35kB", "Nothing was changed."} {

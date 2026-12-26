@@ -57,7 +57,7 @@ A root keeps a resource, and everything it depends on, out of the candidates.
 | image retention | policy | yes | image created, or last used by a container, within `gc.images.retention` (off by default), or its project's `projects.<name>.images.retention` |
 | newest of its repository | policy | yes | one of the `gc.images.keep_latest` newest images (by creation time) of a repository (off by default); images in use count toward the number, an image tagged in several repositories counts in each, and a registry port (`host:5000/app`) is part of the repository |
 | volume retention | policy | yes | volume last used (else created) within `gc.volumes.retention` (off by default), or its project's `projects.<name>.volumes.retention` |
-| build cache retention | policy | yes | record used within `gc.build_cache_retention` (7d) |
+| build cache retention | policy | yes | record used within `gc.build_cache_retention` (7d), or `gc.build_cache.max_age.<category>` for its category ([build-cache.md](build-cache.md)) |
 
 Absolute roots can't be overridden by configuration. Each policy root is
 disabled by setting it to `0`, `[]` or `false`.
@@ -307,6 +307,11 @@ moved up. Usage is counted as `project_accounting` says, and is a lower
 bound without root. `orca projects --budgets` reports the budgets either
 way; `orca explain` shows `Ranked before other SAFE candidates: …` for a
 candidate moved up.
+
+**Build cache lifecycle and priority.** Build cache candidates are
+reordered among their own positions within a class: dead records before
+stale ones, then by `gc.build_cache.priority` (1 first). Other candidates
+keep their places. See [build-cache.md](build-cache.md).
 
 - **Dependencies.** A candidate is taken together with everything that must
   be removed before it (`remove_first`, transitively), and those come first

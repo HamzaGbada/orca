@@ -28,6 +28,8 @@ type Analysis struct {
 	cands  map[string]*Candidate
 	sizer  *sizer
 	inv    inventory.Inventory
+	// stages are the build cache records' lifecycles, by record ID.
+	stages map[string]Lifecycle
 }
 
 // Inventory is the look at Docker the analysis planned.
@@ -45,7 +47,7 @@ func Analyze(inv inventory.Inventory, p Policy) (*Analysis, error) {
 		return nil, err
 	}
 	ix := buildIndex(inv, g)
-	a := &Analysis{ix: ix, policy: p, cands: map[string]*Candidate{}, inv: inv}
+	a := &Analysis{ix: ix, policy: p, cands: map[string]*Candidate{}, inv: inv, stages: p.CacheStages(inv.BuildCache, ix.now)}
 	a.roots = seedRoots(ix, p)
 	a.mark = markReachable(ix, a.roots)
 	a.sizer = newSizer(ix)
@@ -80,6 +82,9 @@ func (a *Analysis) classify(r *resource) *Candidate {
 	if !r.lastUsed.IsZero() {
 		t := r.lastUsed
 		c.LastUsed = &t
+	}
+	if r.typ == BuildCache {
+		c.Lifecycle, c.CachePriority = a.stages[r.dockerID].Stage, a.policy.CachePriority(r.cache.Type)
 	}
 
 	// 1. EXTERNAL: not Docker-managed data, whatever else applies.
@@ -215,12 +220,15 @@ func (a *Analysis) describeVolume(r *resource, c *Candidate) []reviewItem {
 	v := r.volume
 	var review []reviewItem
 	switch {
-	case labels.Enabled(v.Labels, labels.Temporary):
-		c.Reasons = append(c.Reasons, "labelled "+labels.Temporary)
-	case v.Kind == volumes.Anonymous:
-		c.Reasons = append(c.Reasons, "anonymous volume")
-	default:
+	case v.Type == volumes.TypeNamed:
 		review = append(review, reviewItem{string(v.Kind) + " volume, may hold persistent data", string(v.Kind) + " volume: it may hold persistent data"})
+	case !v.Disposable:
+		review = append(review, reviewItem{fmt.Sprintf("%s volume, review required by volumes.types.%s", v.Type, v.Type),
+			fmt.Sprintf("%s volume: volumes.types.%s is review", v.Type, v.Type)})
+	case v.Type == volumes.TypeTemporary:
+		c.Reasons = append(c.Reasons, "labelled "+labels.Temporary)
+	default:
+		c.Reasons = append(c.Reasons, "anonymous volume")
 	}
 	if len(v.Containers) > 0 {
 		c.Reasons = append(c.Reasons, fmt.Sprintf("mounted only by %d stopped container(s) that are candidates too", len(v.Containers)))
@@ -236,9 +244,10 @@ func (a *Analysis) describeCache(r *resource, c *Candidate) []reviewItem {
 		when = "last used " + duration.Ago(a.ix.now, r.lastUsed)
 	}
 	c.Reasons = append(c.Reasons, fmt.Sprintf("%s build cache record, %s", r.cache.Type, when))
-	if a.policy.BuildCacheRetention > 0 {
-		c.Reasons = append(c.Reasons, "outside the "+duration.Format(a.policy.BuildCacheRetention)+" build cache retention")
+	if ret := a.policy.CacheRetention(r.cache.Type); ret > 0 {
+		c.Reasons = append(c.Reasons, "outside the "+duration.Format(ret)+" "+cacheRetentionName(a.policy, r.cache.Type))
 	}
+	c.Reasons = append(c.Reasons, fmt.Sprintf("lifecycle %s: %s", c.Lifecycle, a.stages[r.dockerID].Reason))
 	return nil
 }
 
@@ -454,6 +463,10 @@ func (a *Analysis) assemble(inv inventory.Inventory) Plan {
 			Projects:                  projectRefs(a.policy.Projects),
 			DiskTarget:                a.policy.DiskTarget,
 			MaxDeletion:               a.policy.MaxDeletion,
+
+			BuildCacheDeadAfter: duration.Format(a.policy.BuildCacheDeadAfter),
+			BuildCacheMaxAge:    formatDurations(a.policy.BuildCacheMaxAge),
+			BuildCachePriority:  a.policy.BuildCachePriority,
 		},
 		LayerSizes: inv.LayerSizes,
 		Warnings:   append([]string{}, inv.Warnings...),
@@ -500,6 +513,7 @@ func sortCandidates(cs []Candidate) {
 		}
 		return ci.ID < cj.ID
 	})
+	orderCache(cs)
 }
 
 // Prioritize ranks the candidates of over-budget projects first within

@@ -227,6 +227,17 @@ Consequences for GC:
   into it (`internal/drivers/filesystem`), because it would count every image
   layer a second time.
 
+**Diagnostics (`orca recommend`, step 99).** For a container whose writable
+layer is at least `recommend.cow_file_large` (100MB), Orca takes the files
+`docker diff` lists as modified (the directories it lists because something
+inside changed are left out, and so are paths in or leading to a mount),
+sizes up to 100 of them through the read-only stat call
+(`HEAD /containers/{id}/archive`, no root), and reports those of at least
+that size as copied up ("copy-on-write"). The size is the copy in the
+writable layer; the original's size in the image layer needs root and isn't
+shown. Orca recommends a volume or bind mount for mutable large data and
+never moves anything.
+
 ## 7. Whiteouts
 
 A layer can't change the layers below it, so deletions are recorded as markers
@@ -242,6 +253,18 @@ file's space**: the data stays in the lower layer. Deleting a 1 GB file in a
 later Dockerfile step or inside a container leaves the image or container at
 least 1 GB large. Orca must count whiteouts as "hidden but still stored", never
 as reclaimed. Observing whiteouts on disk needs root (Sprint 4 CoW diagnostics).
+
+**How Orca accounts for them (step 99).** Docker sizes a layer by the data
+in its directory: a whiteout counts 0 bytes, and the file it hides is still
+counted in the layer below. Orca's reclaim comes from those sizes, so it is
+real: removing an image frees all its layers, the hidden data included,
+and removing a container frees its writable layer, whose whiteouts free
+nothing on their own. `orca recommend` shows how many files of its image a
+container deleted ("they still take space in the image"), counted from
+`docker diff`, without root. Orca never creates, changes or removes a
+whiteout: `tests/readonly_test.go` rejects any call that makes device
+files (mknod) or sets or removes extended attributes, besides every other
+file mutation, and no command touches layer directories.
 
 ## 8. Snapshots
 

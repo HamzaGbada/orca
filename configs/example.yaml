@@ -21,6 +21,17 @@ logs:
   # Container logs at least this large are reported as large (decimal units).
   large_threshold: 100MB
 
+# orca recommend: a writable layer at least this large, and at least its
+# image's size, is "large generated data" that belongs in a bind mount or a
+# volume. Persistent-looking data (database directories, and
+# volumes.protected_paths) is reported whatever its size. Files of the image
+# a container modified (copied whole into its writable layer:
+# copy-on-write) are reported from cow_file_large, in containers whose
+# writable layer is at least that large.
+recommend:
+  writable_layer_large: 1GB
+  cow_file_large: 100MB
+
 # Volume protection. A protected volume is never a GC candidate.
 volumes:
   # Protect volumes mounted in a container at, or stored on the host at, a
@@ -35,6 +46,17 @@ volumes:
   # Protect every volume of these projects (com.orca.project label, or the
   # Docker Compose project name).
   protected_projects: []
+  # What an unused volume of each type becomes: candidate, review or protect
+  # (protect: always protected). Types: persistent (label orca.gc.persistent;
+  # protect only), external (review or protect), temporary (label
+  # orca.gc.temporary), anonymous, named (named and Compose volumes; review or
+  # protect). Bind mounts are never collected. See docs/volumes.md.
+  types:
+    anonymous: candidate
+    temporary: candidate
+    named: review
+    external: review
+    persistent: protect
 
 # Garbage-collection planner (orca plan). Nothing is ever deleted by a plan.
 gc:
@@ -100,6 +122,16 @@ gc:
     retention: 0                   # keep volumes last used (else created) within this window (a policy root)
   build_cache:
     enabled: true
+    # Lifecycle (orca cache): records outside their retention are stale if
+    # reused, dead if never reused or not used for dead_after. Dead records,
+    # then lower priorities, are removed first. See docs/build-cache.md.
+    dead_after: 30d                # longer than build_cache_retention and every max_age
+    max_age: {}                    # per category, replaces build_cache_retention, e.g. exec.cachemount: 14d
+    priority:                      # removal order, 1 first; unlisted categories last
+      source.local: 1
+      exec.cachemount: 2
+      regular: 3
+      frontend: 4
 
 # Project storage accounting: how storage several projects hold (a base
 # layer two projects' images share, a volume containers of two projects

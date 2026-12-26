@@ -180,6 +180,8 @@ func TestUnavailable(t *testing.T) {
 	_, calls["ImageLayers"] = d.ImageLayers(ctx, "i")
 	_, calls["ImageHistory"] = d.ImageHistory(ctx, "i")
 	_, calls["ContainerDetails"] = d.ContainerDetails(ctx, "c")
+	_, calls["ContainerChanges"] = d.ContainerChanges(ctx, "c")
+	_, calls["ContainerStat"] = d.ContainerStat(ctx, "c", "/f")
 	_, calls["Volumes"] = d.Volumes(ctx)
 	_, calls["VolumeUsage"] = d.VolumeUsage(ctx)
 	_, calls["Networks"] = d.Networks(ctx)

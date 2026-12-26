@@ -365,3 +365,289 @@ after), and a recovery risk of 2 for pullable images, 5 for local builds.
 
 - Step 96 (07 §4): the volume recommendation engine (writable-layer growth,
   persistent-path detection), recommendation only.
+
+## Part 6: volume recommendation engine (step 96) (2026-12-26)
+
+Released version at the time: v0.5.0; under `[Unreleased]`.
+
+### Decisions (made with the user)
+
+- **A new `orca recommend`** (text, `--json`); `orca report` adds one
+  line, `Large writable: N (orca recommend)`, from sizes alone, so the
+  report reads no change list and stays fast.
+- **Large = at least max(`recommend.writable_layer_large`, image size)**,
+  default 1GB. A snapshot: Orca keeps no history, so "growth" is the size
+  now.
+- **Persistent data from Docker's change list** (`docker diff`, read-only,
+  no root) under data directories: a built-in list plus
+  `volumes.protected_paths`.
+- **Repeatedly modified files deferred** to the Copy-on-Write analysis
+  (07 §6): it needs comparisons over time or overlay internals.
+- Advice only, always: Orca never migrates data.
+
+### Implemented
+
+- Engine contract: `ContainerChanges(ctx, id) ([]Change, error)`, `Change{Path,
+  Kind}` (modified, added, deleted). Driver: `ContainerDiff` (GET
+  `/containers/{id}/changes`), added to both read-only allowlists
+  (`TestEngineContractIsReadOnly`, `TestDockerDriverIsReadOnly`), which
+  failed until it was reviewed, as designed. Fake: `SetChanges`.
+- `internal/modules/recommend`: `Service.Recommend(ctx, inventory)` reads
+  the change list of every container whose writable layer isn't known to
+  be empty. `writes()` drops deletions, paths inside a mount and the
+  directories leading to a mount point (Docker lists them when it creates
+  the mount point). A data directory with writes strictly inside it gives a
+  `persistent-data` recommendation; a large layer gives a
+  `large-writable-layer` one. Each carries the three directories with the
+  most changes (one level below the data directory, two below `/`).
+  Persistent first, then by writable layer, largest first. An unreadable
+  change list is a warning (the size can still say large); an interrupted
+  run stops. `LargeLayers(inv)` counts for `orca report`.
+- Config `recommend.writable_layer_large` (positive); bootstrap passes
+  `volumes.protected_paths` as data paths.
+
+### Tests
+
+- Unit: `TestRecommend` (data directory without a volume; a deeper mount
+  with its parent directories, its mount point and a path inside; deleted
+  paths; configured and built-in path counted once; large vs smaller than
+  its image vs under the threshold; unknown size read but never large; an
+  empty layer not read; order; directory counts), `TestRecommendUnreadableChanges`,
+  `TestCountDirsKeepsThree`, `TestRecommendCommand` (text, JSON, none),
+  the report line, `TestParseRecommend`.
+- Integration: `TestRecommendOnRealDocker`. A throwaway `orca-it-*`
+  container gets files through `docker cp` (the image has no shell): under
+  `/var/lib/redis` (recommended), under `/var/lib/mysql`, which an
+  anonymous volume covers (not recommended), and 3MB elsewhere (large over
+  the 1MB image). Removed with `rm -v`, no leftovers.
+- Mutations: 17. Three survived at first: "unknown size is large" was
+  equivalent (the threshold is positive), so the guard was removed as an
+  impossible case; the two mount checks were hidden by a mount at the data
+  directory itself, so the test mounts one level deeper. All caught after.
+- Smoke test, read-only, on the host: no recommendations (14 stopped
+  containers, 5.7MB of writable layers; 4 change lists read in 7 s).
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite (176.8 s), no
+  `orca-it-*` resource left and no new dangling volume (the newest predates
+  the run).
+
+### Docs
+
+- `docs/volumes.md` (recommendations), README, `configs/example.yaml`,
+  CHANGELOG (Added).
+
+### Next
+
+- Step 97 (07 §4.1): volume types (anonymous, named, bind, external,
+  temporary, persistent), a default policy and protection per type, and
+  per-type reporting.
+
+## Part 7: volume types (step 97) (2026-12-26)
+
+Released version at the time: v0.5.0; under `[Unreleased]`.
+
+### What existed
+
+`Kind` (anonymous, named, compose, external), the `orca.gc.temporary` and
+`orca.gc.persistent` labels acting on the state, bind mounts listed apart
+(always EXTERNAL in plans), and a hard-coded behaviour per kind.
+
+### Decisions (made with the user)
+
+- **A `Type` field next to `Kind`** (JSON keeps `Kind`): persistent >
+  external > temporary > anonymous > named; Compose volumes are named; bind
+  mounts are type `bind` in reports only. **One change from the order
+  proposed**: external comes before temporary (the proposal had it after),
+  keeping today's rule that a label can't make data outside Docker
+  disposable.
+- **Persistent = the `orca.gc.persistent` label only.**
+- **`volumes.types.<type>: candidate | review | protect`**, bounded:
+  persistent is always protect, named and external never candidate, bind
+  takes no rule. The defaults are the behaviour so far.
+- **Reporting**: TYPE column and per-type totals in `orca volumes`, counts
+  per type in `orca report`.
+
+### Implemented
+
+- `volumes`: `Type`, `Types` (precedence order), `Rule`, `DefaultTypes()`,
+  `Policy.Types` (overrides; `Policy.Rule(t)` falls back to the default),
+  `Classification.Type` and `.Disposable`. A `protect` rule adds a
+  protection reason ("named volume, protected by volumes.types.named:
+  protect"; for persistent the label stays the only reason); a `review`
+  rule sends an unused anonymous or temporary volume to `unreferenced`.
+  `Validate` enforces the bounds.
+- `gc`: `describeVolume` follows the type rule (`Disposable`) instead of
+  the label and kind: under `review`, an anonymous volume is REVIEW,
+  "anonymous volume, review required by volumes.types.anonymous".
+- `report`: `Volumes.ByType` from `VolumeTypes(inv)` (types in order, empty
+  ones left out, bind mounts by distinct host path). CLI: TYPE column, the
+  per-type table on stderr (a summary, like the existing count line), the
+  `By type` row.
+- Config: `volumes.types`, merged over `volumes.DefaultTypes()` in
+  `Default()`.
+
+### Tests
+
+- `TestTypesAndRules` (precedence, an external volume labelled temporary
+  stays review, review and protect rules, the persistent reason once, bind
+  has no rule), `TestValidateTypes`, `TestVolumeTypeRules` (gc: defaults,
+  REVIEW under review, PROTECTED under protect; the gc fixture's volume
+  policy is now settable), `TestParseVolumeTypes` (merge, six refusals,
+  `--set`), `TestSummarize` (per-type totals; the fixture's volumes now
+  have types, as `Classify` always sets one), `TestVolumeTypesRendering`.
+- Mutations: 14, all caught (one first broke the build and was redone).
+- Smoke test, read-only, on the host: 125 anonymous, 45 named, 5 bind;
+  `volumes.types.anonymous=review` turns all 167 unused volumes REVIEW; a
+  named-as-candidate setting is refused.
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite (179.4 s), no
+  `orca-it-*` resource and no new dangling volume left.
+
+### Docs
+
+- `docs/volumes.md` (Types section, states and protection tables),
+  `configs/example.yaml` (`volumes.types`), CHANGELOG (Added).
+
+## Part 8: build cache lifecycle and category priority (step 98) (2026-12-26)
+
+Released version at the time: v0.5.0; under `[Unreleased]`.
+
+### What existed
+
+Build cache records with `Type`, `UsageCount`, `LastUsedAt`, `Parents`
+(already read through `docker system df -v`), one retention
+(`gc.build_cache_retention`, a policy root), removal one record at a time
+through BuildKit's prune filtered by ID, and the mark phase keeping the
+parents of kept records. Outside retention, every record was SAFE.
+
+### Decisions (made with the user)
+
+- **Lifecycle by age and reuse**: created, used, stale, dead; dead =
+  beyond `dead_after` (30d) or outside retention and never reused; not dead
+  while a child that isn't dead depends on it.
+- **Order only**: classes unchanged; dead before stale, then priority.
+- **Priority + per-category max_age**; no `max_size`, and no per-project
+  policy (BuildKit records carry no project).
+- **New `orca cache`** command, plus a `Lifecycle` line in `orca report`.
+
+### Implemented
+
+- `gc/cache.go`: `Stage`, `Stages`, `CacheCategories`,
+  `DefaultCacheDeadAfter`, `DefaultCachePriority()`, `Lifecycle`,
+  `Policy.CacheRetention/CachePriority/CacheStages`, `validateCache`,
+  `orderCache` (reorders build cache candidates of each class among their
+  own slots, so cross-type order by score is untouched: a comparator mixing
+  both would not be transitive), `cacheRetentionName`, `formatDurations`.
+- `gc.Policy`: `BuildCacheMaxAge`, `BuildCacheDeadAfter`,
+  `BuildCachePriority`. The retention root and the SAFE reasons use the
+  category's retention; build cache candidates carry `Lifecycle`,
+  `CachePriority` and a `lifecycle <stage>: <why>` reason. `PolicyRef`
+  records the three keys. `Service.Policy()`.
+- Config: `gc.build_cache` is now a `cacheRule` (`dead_after`, `max_age`,
+  `priority` merged over the defaults).
+- CLI: `orca cache` (table, totals per stage and category on stderr,
+  `--json`), `Lifecycle` row in the explorer.
+
+### Tests
+
+- `TestCacheStages` (every stage, the creation fallback, max_age, the
+  dependency demotion through a chain, a dead child keeps its parent dead,
+  the reasons), `TestCacheStagesAtTheEdges`, `TestValidateCache`,
+  `TestCacheOrderInPlan` (dead before stale, priority, unlisted last, the
+  image keeps its score position, plan policy), `TestCacheMaxAge`,
+  `TestParseBuildCache`, `TestCacheCommand`, `TestReportCacheLifecycle`,
+  and `orca cache` in the wired end-to-end test.
+- Mutations: 33, all caught (two first survived in the CLI test: no
+  created record, and category names sorting like their priorities; the
+  test was tightened).
+- Smoke test, read-only, on the host: 1097 records: 515 dead (26.9 GB),
+  392 stale (18.5 GB), 67 used, 123 created; the plan starts with dead
+  source.local records; `dead_after=5d` is refused.
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite (175.8 s), no
+  `orca-it-*` resource and no new dangling volume left.
+- No new integration test: the driver is unchanged and the lifecycle is a
+  pure function of the records the existing tests already read from a real
+  build.
+
+### Docs
+
+- New `docs/build-cache.md`; `docs/gc-planning.md` (roots table, §8),
+  `configs/example.yaml`, README, CHANGELOG (Added).
+
+## Part 9: copy-on-write diagnostics and whiteouts (step 99) (2026-12-26)
+
+Released version at the time: v0.5.0; under `[Unreleased]`.
+
+### What existed
+
+`orca recommend` (step 96) read each container's change list and
+recommended volumes for persistent-looking and large data; copy-on-write
+had been deferred to this step. Docs described whiteouts
+(storage-model.md §7) but nothing reported them.
+
+### Decisions (made with the user)
+
+- **docker diff + API stat**: modified leaf files from the change list,
+  sized through `HEAD /containers/{id}/archive` (no root), capped at 100 per
+  container; the copied-up size only (the original needs root).
+- **In `orca recommend`**: a third kind, `copy-on-write`.
+- **One threshold**, `recommend.cow_file_large` (100MB): for the writable
+  layer examined and for the files reported.
+- **Whiteouts: container-level + guarantee**: count a container's deleted
+  files, document the accounting, forbid whiteout-capable calls in tests.
+
+### Implemented
+
+- Engine `ContainerStat(ctx, id, path) (PathStat, error)` with
+  `PathStat{Size, Regular, ModTime}`; driver over `ContainerStatPath`;
+  dockertest `SetFile`/`ContainerStat`; both allowlists
+  (`readonly_test.go`, `architecture_test.go`: `ContainerStatPath`, a HEAD).
+- `recommend`: `CopyOnWrite` kind (ranked between persistent data and
+  large layers), `MaxStats` (100), `File`, `Recommendation.Files` and
+  `.Deleted`, `Options.CoWFile`, `copiedUp` (a file gone since the change
+  list is skipped; another failure stops that container with a warning,
+  keeping the files found; only cancellation is an error),
+  `modifiedFiles` (linear: ancestors of any change are directories),
+  `deletions`, and `covered`, shared with `writes`.
+- Config `recommend.cow_file_large` (positive), bootstrap, CLI text (the
+  copied-up files; "It deleted N files of its image…").
+- `tests/readonly_test.go`: mknod and xattr calls (`syscall`, `unix`)
+  are mutations (checked: a probe calling `syscall.Mknod` fails the test;
+  the probe was removed).
+- Whiteout accounting is unchanged code-wise: layer sizes already count a
+  whiteout as 0 and the hidden data in the lower layer, so reclaim is real;
+  documented in storage-model.md §6 and §7.
+
+### Tests
+
+- `TestCopyOnWrite` (files sized, directories and mount paths and added
+  files never sized, a non-regular file and a small file left out, the
+  file threshold inclusive, a layer exactly at the threshold examined,
+  largest first, deleted count excluding mounts, rank),
+  `TestCopyOnWriteLimits` (the 100 cap and its warning, a failure stops
+  the container and keeps earlier files, both warnings kept, cancellation),
+  `TestParseRecommend`, `TestRecommendCopyOnWrite` (CLI through the fake
+  daemon), and the real-Docker test: a 2MB file copied over the image's
+  1MB file of a stopped container is found through the stat call.
+- Mutations: 22, all caught (one survived first: no layer exactly at the
+  threshold; two first broke the build and were redone as valid code).
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite (176.6 s), no
+  `orca-it-*` resource and no new dangling volume left.
+- Bug found by the tests: a stat failure dropped the earlier "first 100
+  checked" warning; `copiedUp` now returns every warning.
+- Smoke test, read-only, on the host: nothing at 100MB (4 containers
+  checked, 17 s); with `cow_file_large=1MB`, a 2MB JavaScript bundle
+  modified in a stopped frontend container.
+
+### Docs
+
+- `docs/volumes.md` (recommendations table and text),
+  `docs/storage-model.md` (§6 diagnostics, §7 accounting and guarantee),
+  `configs/example.yaml`, README, CHANGELOG (Added).
+
+### Next
+
+- Step 100 (07 §7): container-log growth analysis and rotation-configuration
+  recommendations, still no blind active-log deletion.

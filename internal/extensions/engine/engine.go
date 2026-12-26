@@ -39,6 +39,16 @@ type Engine interface {
 	// the container list does not include.
 	ContainerDetails(ctx context.Context, containerID string) (ContainerDetails, error)
 
+	// ContainerChanges lists the paths a container changed in its
+	// writable layer relative to its image (`docker diff`); mounted paths
+	// are not included. It walks the layer and can be slow on a large one.
+	ContainerChanges(ctx context.Context, containerID string) ([]Change, error)
+
+	// ContainerStat describes one path in a container's filesystem, as
+	// the container sees it (`HEAD /containers/{id}/archive`). For a
+	// stopped container the daemon mounts its filesystem for the call.
+	ContainerStat(ctx context.Context, containerID, path string) (PathStat, error)
+
 	Volumes(ctx context.Context) ([]Volume, error)
 
 	// VolumeUsage returns the size and reference count of local volumes, by
@@ -67,6 +77,28 @@ type Engine interface {
 
 	Close() error
 }
+
+// Change is one path a container changed in its writable layer.
+type Change struct {
+	Path string     `json:"path"`
+	Kind ChangeKind `json:"kind"`
+}
+
+// PathStat describes a path in a container.
+type PathStat struct {
+	Size    int64     `json:"size"`
+	Regular bool      `json:"regular"` // a regular file, not a directory, link or device
+	ModTime time.Time `json:"mod_time"`
+}
+
+// ChangeKind is how a path changed.
+type ChangeKind string
+
+const (
+	ChangeModified ChangeKind = "modified"
+	ChangeAdded    ChangeKind = "added"
+	ChangeDeleted  ChangeKind = "deleted"
+)
 
 // DaemonInfo describes the connected daemon.
 type DaemonInfo struct {

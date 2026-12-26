@@ -33,10 +33,12 @@ type fixture struct {
 	cache      []inventory.CacheEntry
 	sizes      map[string]int64 // by ChainID
 	containerd bool
+	// volumePolicy classifies the volumes (volumes.DefaultPolicy).
+	volumePolicy volumes.Policy
 }
 
 func newFixture() *fixture {
-	return &fixture{sizes: map[string]int64{}}
+	return &fixture{sizes: map[string]int64{}, volumePolicy: volumes.DefaultPolicy}
 }
 
 type imgOpt func(*engine.Image)
@@ -170,7 +172,7 @@ func (f *fixture) build() inventory.Inventory {
 			}
 		}
 		inv.Volumes = append(inv.Volumes, inventory.Volume{
-			Volume: v, Classification: volumes.Classify(v, mounts, volumes.DefaultPolicy), Size: 500, Inodes: -1, Containers: users,
+			Volume: v, Classification: volumes.Classify(v, mounts, f.volumePolicy), Size: 500, Inodes: -1, Containers: users,
 		})
 	}
 	for _, c := range f.containers {

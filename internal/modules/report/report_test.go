@@ -1,6 +1,7 @@
 package report
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
@@ -36,12 +37,13 @@ func TestSummarize(t *testing.T) {
 			{Container: engine.Container{SizeRw: -1}, Log: inventory.Log{Size: -1}},
 		},
 		Volumes: []inventory.Volume{
-			{Classification: volumes.Classification{State: volumes.Protected}, Size: 1},
-			{Classification: volumes.Classification{State: volumes.Referenced}, Size: 2},
-			{Classification: volumes.Classification{State: volumes.Candidate}, Size: 4},
-			{Classification: volumes.Classification{State: volumes.Unreferenced}, Size: 8},
-			{Classification: volumes.Classification{State: volumes.Candidate}, Size: -1},
+			{Classification: volumes.Classification{Type: volumes.TypePersistent, State: volumes.Protected}, Size: 1},
+			{Classification: volumes.Classification{Type: volumes.TypeNamed, State: volumes.Referenced}, Size: 2},
+			{Classification: volumes.Classification{Type: volumes.TypeAnonymous, State: volumes.Candidate}, Size: 4},
+			{Classification: volumes.Classification{Type: volumes.TypeNamed, State: volumes.Unreferenced}, Size: 8},
+			{Classification: volumes.Classification{Type: volumes.TypeAnonymous, State: volumes.Candidate}, Size: -1},
 		},
+		BindMounts: []inventory.BindMount{{Source: "/srv/a"}, {Source: "/srv/a"}, {Source: "/srv/b"}},
 		BuildCache: []inventory.CacheEntry{
 			{CacheRecord: engine.CacheRecord{Size: 50}, Reclaimable: true},
 			{CacheRecord: engine.CacheRecord{Size: 70}},
@@ -66,8 +68,19 @@ func TestSummarize(t *testing.T) {
 		t.Errorf("logs = %+v", r.Logs)
 	}
 	want := Volumes{Total: 5, Referenced: 1, Protected: 1, Candidate: 2, Unreferenced: 1, Size: 15, CandidateSize: 4, ReviewSize: 8}
-	if r.Volumes != want {
+	got := r.Volumes
+	got.ByType = nil
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("volumes = %+v, want %+v", r.Volumes, want)
+	}
+	wantTypes := []TypeTotal{ // volumes.Types order, empty types left out, bind mounts by host path
+		{Type: volumes.TypePersistent, Count: 1, Size: 1, Protected: 1},
+		{Type: volumes.TypeAnonymous, Count: 2, Size: 4, Candidate: 2},
+		{Type: volumes.TypeNamed, Count: 2, Size: 10, Referenced: 1, Unreferenced: 1},
+		{Type: volumes.TypeBind, Count: 2},
+	}
+	if !reflect.DeepEqual(r.Volumes.ByType, wantTypes) {
+		t.Errorf("by type\n got  %+v\n want %+v", r.Volumes.ByType, wantTypes)
 	}
 	if r.BuildCache != (BuildCache{Entries: 2, Size: 120, Reclaimable: 50}) {
 		t.Errorf("build cache = %+v", r.BuildCache)

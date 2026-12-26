@@ -33,6 +33,16 @@ type Policy struct {
 	// BuildCacheRetention keeps build cache records used within this window,
 	// and their parents (a policy root). 0 disables the policy root.
 	BuildCacheRetention time.Duration
+	// BuildCacheMaxAge replaces BuildCacheRetention for the records of a
+	// category (gc.build_cache.max_age.<category>).
+	BuildCacheMaxAge map[string]time.Duration
+	// BuildCacheDeadAfter marks records not used for this long dead
+	// (gc.build_cache.dead_after); see CacheStages.
+	BuildCacheDeadAfter time.Duration
+	// BuildCachePriority is the order in which categories are removed, 1
+	// first (gc.build_cache.priority); unlisted categories go last. It
+	// orders build cache candidates, never changes a class.
+	BuildCachePriority map[string]int
 	// ImageRetention keeps images created or last used by a container
 	// within this window (a policy root). 0 disables the policy root.
 	ImageRetention time.Duration
@@ -137,6 +147,8 @@ func DefaultPolicy() Policy {
 		ProtectedTags:             []string{"*:latest"},
 		ProjectRetention:          true,
 		BuildCacheRetention:       7 * duration.Day,
+		BuildCacheDeadAfter:       DefaultCacheDeadAfter,
+		BuildCachePriority:        DefaultCachePriority(),
 		RetentionMin:              duration.Day,
 		ReviewRecent:              24 * time.Hour,
 		ReviewLarge:               10 * 1000 * 1000 * 1000,
@@ -194,6 +206,9 @@ func (p Policy) Validate() error {
 		if err := checkScore("gc."+ConfigKey(t)+".min_score", p.Types[t].MinScore); err != nil {
 			return err
 		}
+	}
+	if err := p.validateCache(); err != nil {
+		return err
 	}
 	for _, name := range sortedKeys(p.Projects) {
 		pp := p.Projects[name]

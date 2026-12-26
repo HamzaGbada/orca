@@ -12,6 +12,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/scheduler"
+	"github.com/HamzaGbada/orca/internal/modules/volumes"
 	"github.com/HamzaGbada/orca/internal/shared/duration"
 )
 
@@ -611,5 +612,73 @@ func TestParseImageKeepLatest(t *testing.T) {
 		if _, err := Parse([]byte(data)); err == nil {
 			t.Errorf("%q: keep_latest is a gc.images key only, want an error", data)
 		}
+	}
+}
+
+func TestParseRecommend(t *testing.T) {
+	if cfg, _ := Parse(nil); cfg.LargeWritableLayer != 1_000_000_000 {
+		t.Errorf("default %d, want 1GB", cfg.LargeWritableLayer)
+	}
+	if cfg, err := Parse([]byte("recommend:\n  writable_layer_large: 500MB\n")); err != nil || cfg.LargeWritableLayer != 500_000_000 {
+		t.Errorf("%d %v", cfg.LargeWritableLayer, err)
+	}
+	if _, err := Parse([]byte("recommend:\n  writable_layer_large: 0\n")); err == nil || err.Error() != "recommend.writable_layer_large must be positive" {
+		t.Errorf("zero: %v", err)
+	}
+	if cfg, err := Parse([]byte("recommend:\n  cow_file_large: 1GB\n")); err != nil || cfg.CoWFileLarge != 1_000_000_000 {
+		t.Errorf("cow: %d %v", cfg.CoWFileLarge, err)
+	}
+	if cfg, _ := Parse(nil); cfg.CoWFileLarge != 100_000_000 {
+		t.Errorf("cow default %d, want 100MB", cfg.CoWFileLarge)
+	}
+	if _, err := Parse([]byte("recommend:\n  cow_file_large: 0\n")); err == nil || err.Error() != "recommend.cow_file_large must be positive" {
+		t.Errorf("cow zero: %v", err)
+	}
+}
+
+func TestParseVolumeTypes(t *testing.T) {
+	cfg, err := Parse([]byte("volumes:\n  types: {anonymous: review, named: protect}\n"))
+	if err != nil || cfg.Volumes.Rule(volumes.TypeAnonymous) != volumes.RuleReview || cfg.Volumes.Rule(volumes.TypeNamed) != volumes.RuleProtect ||
+		cfg.Volumes.Rule(volumes.TypeTemporary) != volumes.RuleCandidate {
+		t.Fatalf("%+v %v", cfg.Volumes.Types, err)
+	}
+	for data, want := range map[string]string{
+		"volumes:\n  types: {named: candidate}\n":     "volumes.types.named: named volumes may hold data found nowhere else and are never candidates on their own (review or protect)",
+		"volumes:\n  types: {external: candidate}\n":  "volumes.types.external: external volumes may hold data found nowhere else and are never candidates on their own (review or protect)",
+		"volumes:\n  types: {persistent: review}\n":   "volumes.types.persistent: persistent volumes are always protected",
+		"volumes:\n  types: {bind: protect}\n":        "volumes.types.bind: bind mounts are never collected and take no rule",
+		"volumes:\n  types: {scratch: candidate}\n":   "volumes.types.scratch: unknown volume type (persistent, external, temporary, anonymous, named)",
+		"volumes:\n  types: {anonymous: sometimes}\n": `volumes.types.anonymous: "sometimes" is not candidate, review or protect`,
+	} {
+		if _, err := Parse([]byte(data)); err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", data, err, want)
+		}
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if cfg, err := Load("", "volumes.types.temporary=protect"); err != nil || cfg.Volumes.Rule(volumes.TypeTemporary) != volumes.RuleProtect {
+		t.Errorf("--set: %v %v", cfg.Volumes.Types, err)
+	}
+}
+
+func TestParseBuildCache(t *testing.T) {
+	cfg, err := Parse([]byte("gc:\n  build_cache:\n    enabled: false\n    dead_after: 60d\n    max_age: {exec.cachemount: 30d}\n    priority: {regular: 1, internal: 9}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := cfg.GC
+	if g.BuildCacheDeadAfter != 60*duration.Day || g.BuildCacheMaxAge["exec.cachemount"] != 30*duration.Day || *g.Types[gc.BuildCache].Enabled {
+		t.Errorf("%v %v %v", g.BuildCacheDeadAfter, g.BuildCacheMaxAge, *g.Types[gc.BuildCache].Enabled)
+	}
+	if want := map[string]int{"source.local": 1, "exec.cachemount": 2, "regular": 1, "frontend": 4, "internal": 9}; !reflect.DeepEqual(g.BuildCachePriority, want) {
+		t.Errorf("priorities merge over the defaults: %v", g.BuildCachePriority)
+	}
+	if _, err := Parse([]byte("gc:\n  build_cache:\n    max_age: {layers: 1d}\n")); err == nil || !strings.Contains(err.Error(), "gc.build_cache.max_age.layers: unknown build cache category") {
+		t.Errorf("unknown category: %v", err)
+	}
+	if _, err := Parse([]byte("gc:\n  build_cache_retention: 40d\n")); err == nil || !strings.Contains(err.Error(), "must be longer than gc.build_cache_retention") {
+		t.Errorf("retention past dead_after: %v", err)
+	}
+	if cfg, _ := Parse(nil); cfg.GC.BuildCacheDeadAfter != gc.DefaultCacheDeadAfter || cfg.GC.BuildCacheMaxAge != nil {
+		t.Errorf("defaults: %v %v", cfg.GC.BuildCacheDeadAfter, cfg.GC.BuildCacheMaxAge)
 	}
 }

@@ -108,11 +108,11 @@ func seedRoots(ix *index, p Policy) []Root {
 			if c.Shared {
 				abs = append(abs, Root{id, RootBuildShared, true, false, "shares its storage with images: removing it frees nothing while they exist"})
 			}
-			if p.BuildCacheRetention > 0 {
+			if ret := p.CacheRetention(c.Type); ret > 0 {
 				ref := r.ageRef()
-				if !ref.IsZero() && ix.now.Sub(ref) <= p.BuildCacheRetention {
+				if !ref.IsZero() && ix.now.Sub(ref) <= ret {
 					pol = append(pol, Root{id, RootCacheRetention, false, true, fmt.Sprintf(
-						"last used %s, within the %s build cache retention", duration.Ago(ix.now, ref), duration.Format(p.BuildCacheRetention))})
+						"last used %s, within the %s %s", duration.Ago(ix.now, ref), duration.Format(ret), cacheRetentionName(p, c.Type))})
 				}
 			}
 		case Project:

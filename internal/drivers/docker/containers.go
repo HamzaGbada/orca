@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
@@ -55,6 +56,33 @@ func (c *Client) Containers(ctx context.Context, withSize bool) ([]engine.Contai
 		out = append(out, ct)
 	}
 	return out, nil
+}
+
+func (c *Client) ContainerChanges(ctx context.Context, containerID string) ([]engine.Change, error) {
+	res, err := c.api.ContainerDiff(ctx, containerID, client.ContainerDiffOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("container changes %s: %w", containerID, notFound(err))
+	}
+	changes := make([]engine.Change, len(res.Changes))
+	for i, ch := range res.Changes {
+		kind := engine.ChangeModified
+		switch ch.Kind {
+		case container.ChangeAdd:
+			kind = engine.ChangeAdded
+		case container.ChangeDelete:
+			kind = engine.ChangeDeleted
+		}
+		changes[i] = engine.Change{Path: ch.Path, Kind: kind}
+	}
+	return changes, nil
+}
+
+func (c *Client) ContainerStat(ctx context.Context, containerID, path string) (engine.PathStat, error) {
+	res, err := c.api.ContainerStatPath(ctx, containerID, client.ContainerStatPathOptions{Path: path})
+	if err != nil {
+		return engine.PathStat{}, fmt.Errorf("stat %s in container %s: %w", path, containerID, notFound(err))
+	}
+	return engine.PathStat{Size: res.Stat.Size, Regular: res.Stat.Mode.IsRegular(), ModTime: res.Stat.Mtime}, nil
 }
 
 func (c *Client) ContainerDetails(ctx context.Context, containerID string) (engine.ContainerDetails, error) {

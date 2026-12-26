@@ -61,6 +61,7 @@ orca <command> [flags]
                                          [--format html|json|dot] [-o <file>] [--open]
   projects    Storage and reclaimable space per project; one project's details [<project>]
                                          [--sort size|reclaimable|name] [--reverse] [--budgets]
+  recommend   Volumes for data in containers' writable layers (advice only, never moves data)
   plan        GC plan: what could be reclaimed, what is protected, and why [--details]
   plan diff   Compare two saved plans          <old-plan> <new-plan>
   gc          Garbage collection: --dry-run (same as plan), --plan (write a plan file),
@@ -97,6 +98,8 @@ orca projects                           # the same per project (com.orca.project
 orca projects medical-saas              # one project: storage, reclaimable, what it shares, its resources
 orca projects --set project_accounting=logical   # split shared layers and volumes between projects
 orca projects --budgets                 # projects against projects.<name>.max_storage, the most over first
+orca recommend                          # data that belongs in a volume: database files, copied-up image files, large output
+orca cache                              # build cache records: created, used, stale or dead, and their category
 orca report --summary                   # the short version
 orca volumes --sort size                # every volume, largest first: kind, safety state, reason
 orca volumes --sort last-used           # least recently used first

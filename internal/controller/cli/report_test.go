@@ -7,6 +7,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/extensions/fsmeasure"
 	"github.com/HamzaGbada/orca/internal/modules/pressure"
 	"github.com/HamzaGbada/orca/internal/modules/report"
+	"github.com/HamzaGbada/orca/internal/modules/volumes"
 )
 
 func TestReportRendering(t *testing.T) {
@@ -21,7 +22,7 @@ func TestReportRendering(t *testing.T) {
 	}
 
 	var full, summary strings.Builder
-	writeExplorer(&full, r, "")
+	writeExplorer(&full, r, "", 0, nil)
 	writeSummary(&summary, r)
 
 	for _, want := range []string{
@@ -48,8 +49,50 @@ func TestReportRendering(t *testing.T) {
 
 	r.Disk = nil
 	full.Reset()
-	writeExplorer(&full, r, "/etc/orca.yaml")
+	writeExplorer(&full, r, "/etc/orca.yaml", 2, nil)
 	if !strings.Contains(full.String(), "Disk usage:       not measured") || !strings.Contains(full.String(), "/etc/orca.yaml") {
 		t.Errorf("unmeasured disk / config source not rendered:\n%s", full.String())
+	}
+	if !strings.Contains(full.String(), "Large writable:   2 (orca recommend)") || strings.Contains(summary.String()+fullWithout(r), "Large writable") {
+		t.Errorf("large writable layers: shown only when there are some:\n%s", full.String())
+	}
+}
+
+func fullWithout(r report.Report) string {
+	var b strings.Builder
+	writeExplorer(&b, r, "", 0, nil)
+	return b.String()
+}
+
+func TestVolumeTypesRendering(t *testing.T) {
+	types := []report.TypeTotal{
+		{Type: volumes.TypeAnonymous, Count: 3, Size: 2000, Candidate: 2, Referenced: 1},
+		{Type: volumes.TypeNamed, Count: 1, Size: 5000, Unreferenced: 1},
+		{Type: volumes.TypeBind, Count: 4},
+	}
+	var b strings.Builder
+	writeVolumeTypes(&b, types)
+	for _, want := range []string{"TYPE        COUNT   SIZE   REFERENCED   PROTECTED   CANDIDATES   NEED REVIEW",
+		"anonymous   3       2kB    1            0           2            0", "named       1       5kB    0            0           0            1",
+		"bind        4       -      -            -           -            -"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("per-type table lacks %q:\n%s", want, b.String())
+		}
+	}
+	b.Reset()
+	writeVolumeTypes(&b, nil)
+	if b.Len() != 0 {
+		t.Errorf("no volumes: %q, want nothing", b.String())
+	}
+
+	b.Reset()
+	writeExplorer(&b, report.Report{Volumes: report.Volumes{ByType: types}}, "", 0, nil)
+	if !strings.Contains(b.String(), "By type:          3 anonymous, 1 named, 4 bind (orca volumes)") {
+		t.Errorf("explorer:\n%s", b.String())
+	}
+	b.Reset()
+	writeExplorer(&b, report.Report{}, "", 0, nil)
+	if strings.Contains(b.String(), "By type") {
+		t.Errorf("no volumes, yet a by-type row:\n%s", b.String())
 	}
 }

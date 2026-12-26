@@ -39,7 +39,8 @@ func reportCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 		if *summary {
 			writeSummary(&b, r)
 		} else {
-			writeExplorer(&b, r, e.svc.ConfigSource)
+			stages := cacheTotals(inv.BuildCache, e.svc.GC.Policy().CacheStages(inv.BuildCache, inv.CollectedAt))
+			writeExplorer(&b, r, e.svc.ConfigSource, e.svc.Recommend.LargeLayers(inv), stages)
 		}
 		_, err = io.WriteString(e.stdout, b.String())
 		return err
@@ -54,7 +55,7 @@ func printWarnings(e *env, ws []string) {
 
 const rule = "──────────────────────────────────────────────"
 
-func writeExplorer(w io.Writer, r report.Report, configSource string) {
+func writeExplorer(w io.Writer, r report.Report, configSource string, largeLayers int, stages []cacheTotal) {
 	fmt.Fprintf(w, "ORCA\nDocker Storage Explorer\n%s\n", rule)
 
 	section(w, "HOST")
@@ -81,6 +82,9 @@ func writeExplorer(w io.Writer, r report.Report, configSource string) {
 	row(w, "Stopped", "%d", r.Containers.Stopped)
 	row(w, "Writable", "%s", size(r.Containers.Writable))
 	row(w, "Reclaimable", "%s", size(r.Containers.Reclaimable))
+	if largeLayers > 0 {
+		row(w, "Large writable", "%d (orca recommend)", largeLayers)
+	}
 
 	section(w, "VOLUMES")
 	row(w, "Total", "%d", r.Volumes.Total)
@@ -90,11 +94,25 @@ func writeExplorer(w io.Writer, r report.Report, configSource string) {
 	row(w, "Needs review", "%d (unused named volumes)", r.Volumes.Unreferenced)
 	row(w, "Size", "%s", size(r.Volumes.Size))
 	row(w, "Reclaimable", "%s (+%s needs review)", size(r.Volumes.CandidateSize), size(r.Volumes.ReviewSize))
+	if len(r.Volumes.ByType) > 0 {
+		parts := make([]string, len(r.Volumes.ByType))
+		for i, t := range r.Volumes.ByType {
+			parts[i] = fmt.Sprintf("%d %s", t.Count, t.Type)
+		}
+		row(w, "By type", "%s (orca volumes)", strings.Join(parts, ", "))
+	}
 
 	section(w, "BUILD CACHE")
 	row(w, "Entries", "%d", r.BuildCache.Entries)
 	row(w, "Size", "%s", size(r.BuildCache.Size))
 	row(w, "Reclaimable", "%s", size(r.BuildCache.Reclaimable))
+	if len(stages) > 0 {
+		parts := make([]string, len(stages))
+		for i, s := range stages {
+			parts[i] = fmt.Sprintf("%d %s (%s)", s.Count, s.Name, size(s.Size))
+		}
+		row(w, "Lifecycle", "%s (orca cache)", strings.Join(parts, ", "))
+	}
 
 	section(w, "LOGS")
 	row(w, "Total", "%s", logsLine(r.Logs))

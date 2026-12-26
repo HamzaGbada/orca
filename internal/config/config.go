@@ -38,6 +38,14 @@ import (
 // reported as large.
 const DefaultLargeLogBytes = 100 * 1000 * 1000
 
+// DefaultLargeWritableLayer is the smallest writable layer orca recommend
+// calls large.
+const DefaultLargeWritableLayer = 1000 * 1000 * 1000
+
+// DefaultCoWFileLarge is the smallest file copied up from an image that
+// orca recommend reports (copy-on-write).
+const DefaultCoWFileLarge = 100 * 1000 * 1000
+
 // Config is Orca's effective configuration.
 type Config struct {
 	// Source is the file the configuration was read from, or "" for the
@@ -66,6 +74,12 @@ type Config struct {
 	// BudgetPriority ranks the candidates of over-budget projects first
 	// (gc.budget_priority).
 	BudgetPriority bool
+	// LargeWritableLayer is the smallest writable layer orca recommend
+	// calls large (recommend.writable_layer_large).
+	LargeWritableLayer int64
+	// CoWFileLarge is the smallest copied-up file orca recommend reports
+	// (recommend.cow_file_large).
+	CoWFileLarge int64
 }
 
 // Host is a named Docker daemon.
@@ -82,10 +96,14 @@ func Default() Config {
 	return Config{
 		Disk:          pressure.DefaultThresholds,
 		LargeLogBytes: DefaultLargeLogBytes,
+		// orca recommend
+		LargeWritableLayer: DefaultLargeWritableLayer,
+		CoWFileLarge:       DefaultCoWFileLarge,
 		Volumes: volumes.Policy{
 			ProtectedPaths:    append([]string{}, volumes.DefaultPolicy.ProtectedPaths...),
 			ProtectedPatterns: append([]string{}, volumes.DefaultPolicy.ProtectedPatterns...),
 			ProtectedProjects: append([]string{}, volumes.DefaultPolicy.ProtectedProjects...),
+			Types:             volumes.DefaultTypes(),
 		},
 		GC:        gc.DefaultPolicy(),
 		Failures:  executor.DefaultPolicy,
@@ -109,6 +127,8 @@ type file struct {
 		ProtectedPaths    *[]string `yaml:"protected_paths"`
 		ProtectedPatterns *[]string `yaml:"protected_patterns"`
 		ProtectedProjects *[]string `yaml:"protected_projects"`
+
+		Types map[volumes.Type]volumes.Rule `yaml:"types"`
 	} `yaml:"volumes"`
 	Hosts map[string]Host `yaml:"hosts"`
 	GC    *struct {
@@ -141,10 +161,10 @@ type file struct {
 			Max *dur `yaml:"max"`
 		} `yaml:"retention_bounds"`
 
-		Images     *imgRule  `yaml:"images"`
-		Containers *typeRule `yaml:"containers"`
-		Volumes    *keepRule `yaml:"volumes"`
-		BuildCache *typeRule `yaml:"build_cache"`
+		Images     *imgRule   `yaml:"images"`
+		Containers *typeRule  `yaml:"containers"`
+		Volumes    *keepRule  `yaml:"volumes"`
+		BuildCache *cacheRule `yaml:"build_cache"`
 	} `yaml:"gc"`
 	Projects map[string]*struct {
 		// "strict" or "none".
@@ -169,6 +189,11 @@ type file struct {
 		Day      *string `yaml:"day"`
 		Interval *dur    `yaml:"interval"`
 	} `yaml:"scheduler"`
+
+	Recommend *struct {
+		WritableLayerLarge *size `yaml:"writable_layer_large"`
+		CoWFileLarge       *size `yaml:"cow_file_large"`
+	} `yaml:"recommend"`
 }
 
 // typeRule is the deletion rule of one resource type (gc.<type>,
@@ -189,6 +214,15 @@ type keepRule struct {
 type imgRule struct {
 	keepRule   `yaml:",inline"`
 	KeepLatest *int `yaml:"keep_latest"`
+}
+
+// cacheRule is gc.build_cache: the rule, and the lifecycle and category
+// policy (keys are BuildKit record types: regular, source.local, ...).
+type cacheRule struct {
+	typeRule  `yaml:",inline"`
+	DeadAfter *dur           `yaml:"dead_after"`
+	MaxAge    map[string]dur `yaml:"max_age"`
+	Priority  map[string]int `yaml:"priority"`
 }
 
 // apply sets the rule's present keys over dst.
@@ -364,10 +398,17 @@ func Parse(data []byte) (Config, error) {
 	if l := f.Logs; l != nil {
 		setIf(&cfg.LargeLogBytes, (*int64)(l.LargeThreshold))
 	}
+	if r := f.Recommend; r != nil {
+		setIf(&cfg.LargeWritableLayer, (*int64)(r.WritableLayerLarge))
+		setIf(&cfg.CoWFileLarge, (*int64)(r.CoWFileLarge))
+	}
 	if v := f.Volumes; v != nil {
 		setIf(&cfg.Volumes.ProtectedPaths, v.ProtectedPaths)
 		setIf(&cfg.Volumes.ProtectedPatterns, v.ProtectedPatterns)
 		setIf(&cfg.Volumes.ProtectedProjects, v.ProtectedProjects)
+		for t, r := range v.Types {
+			cfg.Volumes.Types[t] = r
+		}
 	}
 
 	if err := cfg.Disk.Validate(); err != nil {
@@ -385,6 +426,12 @@ func Parse(data []byte) (Config, error) {
 	}
 	if cfg.LargeLogBytes <= 0 {
 		return Config{}, fmt.Errorf("logs.large_threshold must be positive")
+	}
+	if cfg.LargeWritableLayer <= 0 {
+		return Config{}, fmt.Errorf("recommend.writable_layer_large must be positive")
+	}
+	if cfg.CoWFileLarge <= 0 {
+		return Config{}, fmt.Errorf("recommend.cow_file_large must be positive")
 	}
 	if err := cfg.Volumes.Validate(); err != nil {
 		return Config{}, err
@@ -427,7 +474,20 @@ func Parse(data []byte) (Config, error) {
 		if b := cfg.Failures.Retry.Backoff; b <= 0 || b > time.Minute {
 			return Config{}, fmt.Errorf("gc.retry.backoff: %s is not between 0 and 1m", b)
 		}
-		var images, vols *typeRule
+		var images, vols, cache *typeRule
+		if b := g.BuildCache; b != nil {
+			cache = &b.typeRule
+			setIf(&cfg.GC.BuildCacheDeadAfter, (*time.Duration)(b.DeadAfter))
+			for cat, d := range b.MaxAge {
+				if cfg.GC.BuildCacheMaxAge == nil {
+					cfg.GC.BuildCacheMaxAge = map[string]time.Duration{}
+				}
+				cfg.GC.BuildCacheMaxAge[cat] = time.Duration(d)
+			}
+			for cat, n := range b.Priority {
+				cfg.GC.BuildCachePriority[cat] = n
+			}
+		}
 		if i := g.Images; i != nil {
 			images = &i.typeRule
 			setIf(&cfg.GC.ImageRetention, (*time.Duration)(i.Retention))
@@ -441,7 +501,7 @@ func Parse(data []byte) (Config, error) {
 			setIf(&cfg.GC.RetentionMin, (*time.Duration)(b.Min))
 			setIf(&cfg.GC.RetentionMax, (*time.Duration)(b.Max))
 		}
-		for t, r := range map[gc.Type]*typeRule{gc.Image: images, gc.Container: g.Containers, gc.Volume: vols, gc.BuildCache: g.BuildCache} {
+		for t, r := range map[gc.Type]*typeRule{gc.Image: images, gc.Container: g.Containers, gc.Volume: vols, gc.BuildCache: cache} {
 			rule := cfg.GC.Types[t]
 			r.apply(&rule)
 			cfg.GC.Types[t] = rule

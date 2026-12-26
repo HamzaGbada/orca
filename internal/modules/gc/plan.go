@@ -89,6 +89,11 @@ type PolicyRef struct {
 	Projects    map[string]ProjectRef `json:"projects,omitempty"`
 	DiskTarget  float64               `json:"disk_target"`
 	MaxDeletion int64                 `json:"max_deletion,omitempty"`
+
+	// The build cache lifecycle and category policy (gc.build_cache).
+	BuildCacheDeadAfter string            `json:"build_cache_dead_after"`
+	BuildCacheMaxAge    map[string]string `json:"build_cache_max_age,omitempty"`
+	BuildCachePriority  map[string]int    `json:"build_cache_priority,omitempty"`
 }
 
 // ProjectRef is a project policy as recorded in a plan.
@@ -156,6 +161,11 @@ type Candidate struct {
 	// alone and gc.budget_priority ranks it first. It orders candidates
 	// within a class, never changes one.
 	Budget *BudgetPressure `json:"budget,omitempty"`
+	// Lifecycle is a build cache record's stage, and CachePriority its
+	// category's removal order (1 first, 0 unlisted: last). Within a
+	// class, dead records come before stale ones, then by priority.
+	Lifecycle     Stage `json:"lifecycle,omitempty"`
+	CachePriority int   `json:"cache_priority,omitempty"`
 	// RemoveFirst lists candidates that depend on this one and must be
 	// removed before it (e.g. the stopped container using an image).
 	RemoveFirst []string `json:"remove_first,omitempty"`

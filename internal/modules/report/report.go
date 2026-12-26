@@ -58,6 +58,55 @@ type Volumes struct {
 	// CandidateSize is reclaimable; ReviewSize belongs to unreferenced named
 	// volumes that need human review and is not counted as reclaimable.
 	CandidateSize, ReviewSize int64
+	// ByType counts the volumes of each type, and bind mounts, in
+	// volumes.Types order; types with none are left out.
+	ByType []TypeTotal
+}
+
+// TypeTotal sums the volumes of one type. For bind mounts, Count is the
+// number of distinct host paths, and nothing else is known.
+type TypeTotal struct {
+	Type volumes.Type
+	// Count, and the known Size, of the type's volumes.
+	Count int
+	Size  int64
+	// Protected, Referenced, Candidate and Unreferenced count by state.
+	Protected, Referenced, Candidate, Unreferenced int
+}
+
+// VolumeTypes sums the volumes of inv by type, and counts its bind mounts.
+func VolumeTypes(inv inventory.Inventory) []TypeTotal {
+	byType := map[volumes.Type]*TypeTotal{}
+	for _, t := range volumes.Types {
+		byType[t] = &TypeTotal{Type: t}
+	}
+	for _, v := range inv.Volumes {
+		t := byType[v.Type]
+		t.Count++
+		t.Size += max(v.Size, 0)
+		switch v.State {
+		case volumes.Protected:
+			t.Protected++
+		case volumes.Referenced:
+			t.Referenced++
+		case volumes.Candidate:
+			t.Candidate++
+		case volumes.Unreferenced:
+			t.Unreferenced++
+		}
+	}
+	sources := map[string]bool{}
+	for _, b := range inv.BindMounts {
+		sources[b.Source] = true
+	}
+	byType[volumes.TypeBind].Count = len(sources)
+	var out []TypeTotal
+	for _, t := range volumes.Types {
+		if byType[t].Count > 0 {
+			out = append(out, *byType[t])
+		}
+	}
+	return out
 }
 
 type BuildCache struct {
@@ -151,6 +200,8 @@ func Summarize(inv inventory.Inventory) Report {
 			r.Volumes.ReviewSize += size
 		}
 	}
+
+	r.Volumes.ByType = VolumeTypes(inv)
 
 	r.BuildCache.Entries = len(inv.BuildCache)
 	for _, e := range inv.BuildCache {

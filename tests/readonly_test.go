@@ -23,7 +23,7 @@ import (
 // mutating method (remove, prune, kill...) never belongs here: deletion is
 // the separate remover.Remover contract (ADR 0002).
 var readOnlyEngine = []string{
-	"BuildCache", "Close", "ContainerDetails", "Containers", "DiskUsage", "Events", "ImageHistory",
+	"BuildCache", "Close", "ContainerChanges", "ContainerDetails", "ContainerStat", "Containers", "DiskUsage", "Events", "ImageHistory",
 	"ImageLayers", "Images", "ImagesSize", "Info", "Networks", "VolumeUsage", "Volumes",
 }
 
@@ -77,6 +77,11 @@ var mutatingCalls = map[string]bool{
 	"syscall.Unlink": true, "syscall.Rmdir": true, "syscall.Rename": true, "syscall.Truncate": true,
 	"syscall.Chmod": true, "syscall.Chown": true, "syscall.Mkdir": true, "syscall.Open": true,
 	"exec.Command": true, "exec.CommandContext": true,
+	// Whiteouts are device files (mknod) and overlay xattrs; the storage
+	// driver owns them, Orca never creates, changes or removes one (07 §6.1).
+	"syscall.Mknod": true, "syscall.Setxattr": true, "syscall.Removexattr": true,
+	"unix.Mknod": true, "unix.Mknodat": true, "unix.Setxattr": true, "unix.Lsetxattr": true,
+	"unix.Fsetxattr": true, "unix.Removexattr": true, "unix.Lremovexattr": true, "unix.Fremovexattr": true,
 }
 
 // allowedMutations are the reviewed exceptions, by file and call. None of

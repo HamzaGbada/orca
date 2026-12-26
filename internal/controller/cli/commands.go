@@ -4,11 +4,13 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
 	"github.com/HamzaGbada/orca/internal/modules/discovery"
 	"github.com/HamzaGbada/orca/internal/modules/layers"
+	"github.com/HamzaGbada/orca/internal/modules/report"
 	"github.com/HamzaGbada/orca/internal/modules/storage"
 	"github.com/HamzaGbada/orca/internal/modules/volumes"
 )
@@ -182,7 +184,7 @@ func volumesCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 		}
 
 		w := newTable(e.stdout)
-		fmt.Fprintln(w, "NAME\tKIND\tSTATE\tSIZE\tINODES\tCONTAINERS\tPROJECT\tLAST USED\tREASON")
+		fmt.Fprintln(w, "NAME\tTYPE\tKIND\tSTATE\tSIZE\tINODES\tCONTAINERS\tPROJECT\tLAST USED\tREASON")
 		counts := map[volumes.State]int{}
 		for _, v := range inv.Volumes {
 			counts[v.State]++
@@ -194,8 +196,8 @@ func volumesCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 			if v.Inodes >= 0 {
 				inodes = fmt.Sprint(v.Inodes)
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
-				name, v.Kind, v.State, sizeOrDash(v.Size), inodes, len(v.Containers),
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
+				name, v.Type, v.Kind, v.State, sizeOrDash(v.Size), inodes, len(v.Containers),
 				orDash(v.Project.Name), ago(v.LastUsed), strings.Join(v.Reasons, "; "))
 		}
 		if err := w.Flush(); err != nil {
@@ -204,6 +206,7 @@ func volumesCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 		fmt.Fprintf(e.stderr, "%d volumes: %d referenced, %d protected, %d candidates, %d need review\n",
 			len(inv.Volumes), counts[volumes.Referenced], counts[volumes.Protected],
 			counts[volumes.Candidate], counts[volumes.Unreferenced])
+		writeVolumeTypes(e.stderr, report.VolumeTypes(inv))
 		return nil
 	}
 }
@@ -386,4 +389,21 @@ func storageCmd(fs *flag.FlagSet) func(context.Context, *env) error {
 		fmt.Fprintf(w, "Measured vs API:\t%s%s (%+.1f%%, %s)\n", sign, size(diff), ratio*100, verdict)
 		return w.Flush()
 	}
+}
+
+// writeVolumeTypes is the per-type summary of orca volumes (07 §4.1).
+func writeVolumeTypes(w io.Writer, types []report.TypeTotal) {
+	if len(types) == 0 {
+		return
+	}
+	t := newTable(w)
+	fmt.Fprintln(t, "\nTYPE\tCOUNT\tSIZE\tREFERENCED\tPROTECTED\tCANDIDATES\tNEED REVIEW")
+	for _, v := range types {
+		if v.Type == volumes.TypeBind {
+			fmt.Fprintf(t, "bind\t%d\t-\t-\t-\t-\t-\n", v.Count)
+			continue
+		}
+		fmt.Fprintf(t, "%s\t%d\t%s\t%d\t%d\t%d\t%d\n", v.Type, v.Count, size(v.Size), v.Referenced, v.Protected, v.Candidate, v.Unreferenced)
+	}
+	t.Flush()
 }

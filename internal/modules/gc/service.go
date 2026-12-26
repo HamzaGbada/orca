@@ -19,6 +19,9 @@ func NewService(c *inventory.Collector, p Policy) *Service {
 	return &Service{collector: c, policy: p}
 }
 
+// Policy is the policy plans are made under.
+func (s *Service) Policy() Policy { return s.policy }
+
 // Analyze collects a fresh inventory and plans it under the policy.
 func (s *Service) Analyze(ctx context.Context) (*Analysis, error) {
 	inv, err := s.collector.Collect(ctx)

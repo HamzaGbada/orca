@@ -89,3 +89,69 @@ func TestPolicyValidate(t *testing.T) {
 		t.Error("malformed pattern must be rejected")
 	}
 }
+
+// A volume has the first type that applies: persistent, external,
+// temporary, anonymous, named; each type's rule decides what happens once
+// it is unused, and protect protects it even in use.
+func TestTypesAndRules(t *testing.T) {
+	ext := engine.Volume{Name: "nfs", Driver: "nfs", Labels: map[string]string{"orca.gc.temporary": "true"}}
+	anon := named(hexName, nil)
+	compose := named("app_data", map[string]string{"com.docker.compose.volume": "data"})
+	for _, tt := range []struct {
+		name string
+		v    engine.Volume
+		want Type
+	}{
+		{"persistent beats temporary", named("a", map[string]string{"orca.gc.persistent": "true", "orca.gc.temporary": "true"}), TypePersistent},
+		{"external beats temporary", ext, TypeExternal},
+		{"temporary named volume", named("a", map[string]string{"orca.gc.temporary": "true"}), TypeTemporary},
+		{"anonymous", anon, TypeAnonymous},
+		{"compose is named", compose, TypeNamed},
+		{"named", named("a", nil), TypeNamed},
+	} {
+		if c := Classify(tt.v, nil, Policy{}); c.Type != tt.want {
+			t.Errorf("%s: type %s, want %s", tt.name, c.Type, tt.want)
+		}
+	}
+	if c := Classify(ext, nil, Policy{}); c.State != Unreferenced || c.Disposable {
+		t.Errorf("an external volume labelled temporary: %+v, want review, not disposable", c)
+	}
+
+	review := Policy{Types: map[Type]Rule{TypeAnonymous: RuleReview}}
+	if c := Classify(anon, nil, review); c.State != Unreferenced || c.Disposable || c.Reasons[0] != "unused anonymous volume; needs review (volumes.types.anonymous: review)" {
+		t.Errorf("anonymous under review: %+v", c)
+	}
+	if c := Classify(anon, nil, Policy{}); c.State != Candidate || !c.Disposable {
+		t.Errorf("anonymous by default: %+v, want a disposable candidate", c)
+	}
+	protect := Policy{Types: map[Type]Rule{TypeNamed: RuleProtect, TypePersistent: RuleProtect}}
+	used := []Mount{{ContainerID: "c1", Destination: "/data"}}
+	if c := Classify(compose, used, protect); c.State != Protected || !c.Root || c.Reasons[0] != "named volume, protected by volumes.types.named: protect" {
+		t.Errorf("named under protect, in use: %+v", c)
+	}
+	if c := Classify(named("a", map[string]string{"orca.gc.persistent": "true"}), nil, protect); len(c.Reasons) != 1 || c.Reasons[0] != "label orca.gc.persistent" {
+		t.Errorf("persistent: %v, want the label alone as the reason", c.Reasons)
+	}
+	if r := (Policy{}).Rule(TypeBind); r != "" {
+		t.Errorf("bind mounts have no rule, got %q", r)
+	}
+}
+
+func TestValidateTypes(t *testing.T) {
+	for _, tt := range []struct {
+		types map[Type]Rule
+		ok    bool
+	}{
+		{map[Type]Rule{TypeAnonymous: RuleReview, TypeTemporary: RuleProtect, TypeNamed: RuleProtect, TypeExternal: RuleProtect}, true},
+		{map[Type]Rule{TypeNamed: RuleCandidate}, false},
+		{map[Type]Rule{TypeExternal: RuleCandidate}, false},
+		{map[Type]Rule{TypePersistent: RuleReview}, false},
+		{map[Type]Rule{TypeBind: RuleProtect}, false},
+		{map[Type]Rule{"x": RuleProtect}, false},
+		{map[Type]Rule{TypeAnonymous: "maybe"}, false},
+	} {
+		if err := (Policy{Types: tt.types}).Validate(); (err == nil) != tt.ok {
+			t.Errorf("%v: %v", tt.types, err)
+		}
+	}
+}
