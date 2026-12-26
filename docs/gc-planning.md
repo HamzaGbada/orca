@@ -634,6 +634,22 @@ couldn't look at Docker leaves the file as it was; failing to write it is
 logged and never stops the daemon.
 `configs/systemd/orca-daemon.service` is an example unit.
 
+**What a cycle costs.** Every cycle looks at all of Docker again; there is
+no generational rescan (guide 07 §8.1, deferred). Measured on a host with
+about 1,500 resources: a scan takes 5.5 s, of which 4.5 s is one global
+call, the daemon's disk usage (`docker system df -v`), which cannot be
+asked for a subset of resources; listing and inspecting take tens of
+milliseconds. And the classification needs the whole graph every time: a
+resource is SAFE only once nothing anywhere uses it. So scanning some
+resources less often would save almost nothing, and could only make a plan
+staler. The per-resource cost that grows with data, walking every local
+volume to count its inodes (root only), is skipped when planning
+(`orca plan`, `gc`, `explain`, `daemon`, the executor's fresh plan): plans
+never use inode counts. `orca volumes`, `orca inventory` and `orca report`
+still count them. Generations may come back with the Docker events
+subscriber (step 103), to decide how often unchanged resources are
+verified again.
+
 ## 13. Metrics
 
 `orca metrics` prints Orca's metrics: a fresh look at Docker (as

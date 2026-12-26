@@ -116,6 +116,11 @@ change CLI output and JSON fields.
 - On the containerd image store, a tagged image's recovery risk is 5 (a
   possible local build), not 2 (pullable), matching its "origin unknown"
   REVIEW class: such images rank lower in plans.
+- Planning (`orca plan`, `gc`, `explain`, `daemon`) no longer walks every
+  local volume to count its inodes, which plans never used: faster cycles
+  as root with large volumes, and no "volume inode counts not measured"
+  warning without root. `orca volumes`, `orca inventory` and `orca report`
+  still count them.
 
 ## [0.5.0] - 2026-12-25
 

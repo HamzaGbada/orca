@@ -60,12 +60,18 @@ type Docker interface {
 // cfg. Connect uses it on the Docker daemon; tests on the in-memory one.
 func Wire(cfg config.Config, dc Docker) *cli.Services {
 	fs := filesystem.Measurer{}
-	collector := inventory.NewCollector(dc, fs, filesystem.LayerDB{}, inventory.Options{
+	opts := inventory.Options{
 		Disk:          cfg.Disk,
 		LargeLogBytes: cfg.LargeLogBytes,
 		Volumes:       cfg.Volumes,
-	})
-	planner := gc.NewService(collector, cfg.GC)
+	}
+	collector := inventory.NewCollector(dc, fs, filesystem.LayerDB{}, opts)
+	// Planning (orca plan, gc, explain, daemon, and the executor's fresh
+	// plan) never uses volume inode counts: it skips the walk through every
+	// volume, the one per-resource cost of a scan that grows with data.
+	opts.SkipInodes = true
+	planning := inventory.NewCollector(dc, fs, filesystem.LayerDB{}, opts)
+	planner := gc.NewService(planning, cfg.GC)
 	if cfg.BudgetPriority && len(cfg.Budgets) > 0 {
 		planner.Pressure = func(inv inventory.Inventory, cands []gc.Candidate) map[string]gc.BudgetPressure {
 			return accounting.Pressure(accounting.Account(inv, cands, cfg.ProjectAccounting), cfg.Budgets)
@@ -99,7 +105,7 @@ func Wire(cfg config.Config, dc Docker) *cli.Services {
 			if info.Local() {
 				disk = executor.NewDisk(fs, info.DataRoot)
 			}
-			return executor.New(dc, executor.NewInspector(dc), dc, executor.NewPlanner(collector, cfg.GC), disk,
+			return executor.New(dc, executor.NewInspector(dc), dc, executor.NewPlanner(planning, cfg.GC), disk,
 				history(cfg), o, cfg.Failures), nil
 		},
 		History:      func() (executor.History, error) { return executor.ReadHistory(history(cfg)) },

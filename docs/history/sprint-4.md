@@ -773,8 +773,61 @@ project last activity in the planner's index.
 
 - `docs/gc-planning.md` §6 (formula, heat rules, explain example),
   `configs/example.yaml`, CHANGELOG (Added).
-
 ### Next
 
 - Step 102 (07 §8.1): generational scan-tier bucketing as a scan-scheduling
   optimization only.
+
+## Part 12: generational scanning, deferred (step 102) (2026-12-26)
+
+Released version at the time: v0.5.0; under `[Unreleased]`, alongside
+step 101 (not committed yet).
+
+### What was measured
+
+Before designing generations (how often each resource is scanned again),
+the cost of a scan on the host (about 1,500 resources, not root):
+`orca inventory` 5.5 s, `orca plan` 5.7 s; of that, `docker system df -v`
+(the disk usage call) 4.5 s; `docker inspect` of all containers 0.03 s,
+listing images 0.05 s, volumes 0.02 s.
+
+### Decision (made with the user)
+
+**Defer generations, fix the real cost.** The dominant call is global (no
+per-resource variant), and safety needs the whole graph every cycle (SAFE
+means nothing anywhere uses it), so rescanning generations at different
+rates saves almost nothing and risks staler plans. The one per-resource
+cost that grows with data is the volume inode walk (root only), which no
+plan uses. Generations are revisited after the events subscriber
+(step 103). The step 102 box in the guide stays open.
+
+### Implemented
+
+- `inventory.Options.SkipInodes`: volumes keep `Inodes: -1`, not walked.
+- `bootstrap.Wire`: a second collector, `planning`, with `SkipInodes`, for
+  `gc.NewService` and `executor.NewPlanner`; `Services.Inventory`
+  (orca volumes, inventory, report) keeps counting.
+
+### Tests
+
+- `TestCollectSkipInodes` (no walk, no inode warning, log sizes still
+  measured, Docker's size kept); the real-daemon end-to-end test asserts
+  `orca gc --dry-run` prints no inode warning (its volume would have caused
+  one without root).
+- Mutations: 3, all caught (option ignored; wiring removed; planner on the
+  full collector, both by the real-daemon test).
+- Smoke test, read-only: `orca plan --json` warnings no longer mention
+  inodes; `orca volumes` and `orca inventory` still warn without root.
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite; no `orca-it-*`
+  resource and no new dangling volume left.
+
+### Docs
+
+- `docs/gc-planning.md` §12 (what a cycle costs, why no generations),
+  `docs/volumes.md` (inodes), CHANGELOG (Changed).
+
+### Next
+
+- Step 103 (07 §9): the Docker events subscriber, wired to graph
+  invalidation and telemetry.

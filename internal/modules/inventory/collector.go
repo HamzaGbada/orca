@@ -29,6 +29,10 @@ type Options struct {
 	Disk          pressure.Thresholds
 	LargeLogBytes int64
 	Volumes       volumes.Policy
+	// SkipInodes leaves Volume.Inodes at -1 instead of walking every local
+	// volume (root only). Planning never uses inode counts; only orca
+	// volumes and orca inventory show them.
+	SkipInodes bool
 }
 
 // Collector produces inventory snapshots.
@@ -332,7 +336,7 @@ func (c *Collector) volumes(ctx context.Context, raw []engine.Volume, usage map[
 			vol.Containers = append(vol.Containers, m.ContainerID)
 		}
 		sort.Strings(vol.Containers)
-		if local && v.Driver == "local" && vol.Kind != volumes.External {
+		if local && v.Driver == "local" && vol.Kind != volumes.External && !c.opts.SkipInodes {
 			c.measureInodes(ctx, &vol, w)
 		}
 		out = append(out, vol)

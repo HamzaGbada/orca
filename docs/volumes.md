@@ -106,6 +106,8 @@ content indicators before any deletion is allowed.
 - **Size:** computed by the daemon (`docker system df -v`), without root; `-1`
   for non-local drivers.
 - **Inodes:** a read-only walk of the mountpoint; needs root, `-1` otherwise.
+  Only `orca volumes`, `orca inventory` and `orca report` count them;
+  planning skips the walk (plans never use inode counts).
 - **Last used:** the latest start/stop time of the containers mounting the
   volume, or now if one of them is live. Filesystem access times are not used
   because they are unreliable under `relatime`/`noatime`.

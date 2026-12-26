@@ -98,8 +98,10 @@ func TestEndToEndCycleOnRealDocker(t *testing.T) {
 	if out, _ := orca(nil, "report"); !strings.Contains(out, "Docker Storage Explorer") {
 		t.Errorf("orca report:\n%s", out)
 	}
-	if out, _ := orca(nil, "gc", "--dry-run", "--all", "--include-review"); !strings.Contains(out, "Nothing was changed.") {
-		t.Errorf("orca gc --dry-run:\n%s", out)
+	// Planning skips the volume inode walk (only orca volumes shows inodes):
+	// without root it would otherwise warn that it could not count them.
+	if out, errOut := orca(nil, "gc", "--dry-run", "--all", "--include-review"); !strings.Contains(out, "Nothing was changed.") || strings.Contains(errOut, "inode") {
+		t.Errorf("orca gc --dry-run:\n%s%s", out, errOut)
 	}
 
 	// Plan.

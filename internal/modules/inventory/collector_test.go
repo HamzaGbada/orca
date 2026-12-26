@@ -361,3 +361,22 @@ func TestCollectLayerDBUnreadableFallsBack(t *testing.T) {
 		t.Errorf("source=%s base=%d, want inference after a permission error", inv.LayerSizes, layerSize(inv, base))
 	}
 }
+
+// Planning skips the walk through every volume: inode counts stay -1, the
+// volume is not measured at all (so no root warning), log sizes still are.
+func TestCollectSkipInodes(t *testing.T) {
+	denied := fakeFS{err: &fs.PathError{Op: "open", Path: "/var/lib/docker", Err: fs.ErrPermission}}
+	c := NewCollector(newFake(), denied, nil, Options{Disk: pressure.DefaultThresholds, LargeLogBytes: 100_000_000, Volumes: volumes.DefaultPolicy, SkipInodes: true})
+	inv, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv.Volumes[0].Inodes != -1 || strings.Contains(strings.Join(inv.Warnings, "\n"), "inode") ||
+		!strings.Contains(strings.Join(inv.Warnings, "\n"), "container log sizes not measured") {
+		t.Errorf("inodes %d, warnings %v", inv.Volumes[0].Inodes, inv.Warnings)
+	}
+	c = NewCollector(newFake(), fakeFS{}, nil, Options{Disk: pressure.DefaultThresholds, LargeLogBytes: 100_000_000, Volumes: volumes.DefaultPolicy, SkipInodes: true})
+	if inv, _ = c.Collect(context.Background()); inv.Volumes[0].Inodes != -1 || inv.Volumes[0].Size != 1000 {
+		t.Errorf("as root: inodes %d (want -1), size %d (still from Docker)", inv.Volumes[0].Inodes, inv.Volumes[0].Size)
+	}
+}
