@@ -28,6 +28,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/accounting"
 	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
+	"github.com/HamzaGbada/orca/internal/modules/logs"
 	"github.com/HamzaGbada/orca/internal/modules/pressure"
 	"github.com/HamzaGbada/orca/internal/modules/scheduler"
 	"github.com/HamzaGbada/orca/internal/modules/volumes"
@@ -80,6 +81,9 @@ type Config struct {
 	// CoWFileLarge is the smallest copied-up file orca recommend reports
 	// (recommend.cow_file_large).
 	CoWFileLarge int64
+	// LogRotation is the rotation orca logs --config suggests
+	// (logs.rotation).
+	LogRotation logs.Rotation
 }
 
 // Host is a named Docker daemon.
@@ -99,6 +103,7 @@ func Default() Config {
 		// orca recommend
 		LargeWritableLayer: DefaultLargeWritableLayer,
 		CoWFileLarge:       DefaultCoWFileLarge,
+		LogRotation:        logs.DefaultRotation,
 		Volumes: volumes.Policy{
 			ProtectedPaths:    append([]string{}, volumes.DefaultPolicy.ProtectedPaths...),
 			ProtectedPatterns: append([]string{}, volumes.DefaultPolicy.ProtectedPatterns...),
@@ -122,6 +127,10 @@ type file struct {
 	} `yaml:"disk"`
 	Logs *struct {
 		LargeThreshold *size `yaml:"large_threshold"`
+		Rotation       *struct {
+			MaxSize *string `yaml:"max_size"`
+			MaxFile *int    `yaml:"max_file"`
+		} `yaml:"rotation"`
 	} `yaml:"logs"`
 	Volumes *struct {
 		ProtectedPaths    *[]string `yaml:"protected_paths"`
@@ -397,6 +406,10 @@ func Parse(data []byte) (Config, error) {
 	}
 	if l := f.Logs; l != nil {
 		setIf(&cfg.LargeLogBytes, (*int64)(l.LargeThreshold))
+		if r := l.Rotation; r != nil {
+			setIf(&cfg.LogRotation.MaxSize, r.MaxSize)
+			setIf(&cfg.LogRotation.MaxFile, r.MaxFile)
+		}
 	}
 	if r := f.Recommend; r != nil {
 		setIf(&cfg.LargeWritableLayer, (*int64)(r.WritableLayerLarge))
@@ -432,6 +445,9 @@ func Parse(data []byte) (Config, error) {
 	}
 	if cfg.CoWFileLarge <= 0 {
 		return Config{}, fmt.Errorf("recommend.cow_file_large must be positive")
+	}
+	if err := cfg.LogRotation.Validate(); err != nil {
+		return Config{}, err
 	}
 	if err := cfg.Volumes.Validate(); err != nil {
 		return Config{}, err

@@ -56,6 +56,16 @@ change CLI output and JSON fields.
   directories written most. It reads Docker's change list (`docker diff`,
   read-only, no root). `orca report` counts the containers with a large
   writable layer (`Large writable: N (orca recommend)`).
+- **`orca logs`** (and `--json`): each container's log driver, size,
+  rotation (unlimited, max-size × max-file, not stored by Docker, none),
+  average growth per day since the container was created, and its size in
+  30 days (unlimited logs) or its cap (rotated logs), with warnings for
+  unlimited and large logs. `orca logs --rotation` prints a json-file
+  rotation from the new `logs.rotation` (`max_size: 10m`, `max_file: 3`) as
+  a daemon.json default, a Compose `logging:` block and `docker run` flags,
+  and lists the containers that need it. `orca report` adds the 30-day
+  total of unlimited logs. Orca never truncates or deletes a log. Sizes
+  need root, as before.
 - **Copy-on-write diagnostics** in `orca recommend`: "large files of its
   image were modified (copy-on-write)", for files of the image a container
   modified of at least `recommend.cow_file_large` (default 100MB), in

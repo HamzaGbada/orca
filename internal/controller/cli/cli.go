@@ -24,6 +24,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/inventory"
 	"github.com/HamzaGbada/orca/internal/modules/layers"
+	"github.com/HamzaGbada/orca/internal/modules/logs"
 	"github.com/HamzaGbada/orca/internal/modules/pressure"
 	"github.com/HamzaGbada/orca/internal/modules/recommend"
 	"github.com/HamzaGbada/orca/internal/modules/scheduler"
@@ -77,6 +78,8 @@ type Services struct {
 	BudgetPriority bool
 	// Recommend is the volume recommendation engine (orca recommend).
 	Recommend *recommend.Service
+	// LogRotation is the rotation orca logs --config suggests.
+	LogRotation logs.Rotation
 	// ConfigSource is the configuration file in use, "" for defaults.
 	ConfigSource string
 	Close        func() error
@@ -150,6 +153,7 @@ var commands = []command{
 	{name: "graph", summary: "Write the dependency graph as an interactive HTML page, JSON or DOT", flags: graphCmd},
 	{name: "projects", summary: "Show storage and reclaimable space per project; one project's details with a name", flags: projectsCmd,
 		args: []string{"<project>"}, optional: true},
+	{name: "logs", summary: "Analyse container logs: size, rotation, growth; --rotation prints a rotation setup (never truncates)", flags: logsCmd},
 	{name: "recommend", summary: "Recommend volumes for data in containers' writable layers (never moves data)", flags: recommendCmd},
 	{name: "plan", summary: "Show the GC plan: what could be reclaimed and why (dry-run)", flags: planCmd},
 	{name: "plan diff", summary: "Compare two saved plans (orca plan --json > file, or orca gc --plan)", flags: planDiffCmd,

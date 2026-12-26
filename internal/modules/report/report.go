@@ -9,6 +9,7 @@ package report
 import (
 	"github.com/HamzaGbada/orca/internal/modules/discovery"
 	"github.com/HamzaGbada/orca/internal/modules/inventory"
+	"github.com/HamzaGbada/orca/internal/modules/logs"
 	"github.com/HamzaGbada/orca/internal/modules/pressure"
 	"github.com/HamzaGbada/orca/internal/modules/volumes"
 )
@@ -121,6 +122,9 @@ type Logs struct {
 	Measured, Count int
 	Unlimited       int
 	Large           int
+	// Projected30 is what the unlimited logs will take in 30 days at their
+	// average growth since their containers were created (logs.Projected30).
+	Projected30 int64
 }
 
 type Recovery struct {
@@ -182,6 +186,8 @@ func Summarize(inv inventory.Inventory) Report {
 			r.Logs.Large++
 		}
 	}
+
+	r.Logs.Projected30 = logs.Projected30(logs.Analyze(inv, inv.CollectedAt))
 
 	r.Volumes.Total = len(inv.Volumes)
 	for _, v := range inv.Volumes {

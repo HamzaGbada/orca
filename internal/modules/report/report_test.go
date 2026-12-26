@@ -3,6 +3,7 @@ package report
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
 	"github.com/HamzaGbada/orca/internal/modules/discovery"
@@ -20,8 +21,10 @@ func img(kind discovery.ImageKind, unique int64, containers []string, protected 
 }
 
 func TestSummarize(t *testing.T) {
+	collected := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	inv := inventory.Inventory{
-		ImagesSize: 10_000,
+		CollectedAt: collected,
+		ImagesSize:  10_000,
 		Images: []inventory.Image{
 			img(discovery.Tagged, 100, []string{"c1"}, false), // used: not reclaimable
 			img(discovery.Tagged, 200, nil, false),            // reclaimable
@@ -31,7 +34,8 @@ func TestSummarize(t *testing.T) {
 		},
 		Layers: []*layers.Layer{{Images: []string{"a", "b"}}, {Images: []string{"a"}}, {Images: []string{"b"}}},
 		Containers: []inventory.Container{
-			{Container: engine.Container{SizeRw: 10}, Live: true, Log: inventory.Log{Size: 5, Unlimited: true}},
+			// An unlimited 5-byte log over 2 days: 2 bytes/day, 65 in 30 days.
+			{Container: engine.Container{SizeRw: 10, CreatedAt: collected.Add(-48 * time.Hour)}, Live: true, Log: inventory.Log{Size: 5, Unlimited: true}},
 			{Container: engine.Container{SizeRw: 20}, Log: inventory.Log{Size: -1}},
 			{Container: engine.Container{SizeRw: 40}, Protected: true, Log: inventory.Log{Size: 7, Large: true}},
 			{Container: engine.Container{SizeRw: -1}, Log: inventory.Log{Size: -1}},
@@ -64,7 +68,7 @@ func TestSummarize(t *testing.T) {
 	if r.Containers != (Containers{Running: 1, Stopped: 3, Writable: 70, Reclaimable: 20}) {
 		t.Errorf("containers = %+v, want only the stopped unprotected writable layer reclaimable", r.Containers)
 	}
-	if r.Logs != (Logs{Total: 12, Measured: 2, Count: 4, Unlimited: 1, Large: 1}) {
+	if r.Logs != (Logs{Total: 12, Measured: 2, Count: 4, Unlimited: 1, Large: 1, Projected30: 65}) {
 		t.Errorf("logs = %+v", r.Logs)
 	}
 	want := Volumes{Total: 5, Referenced: 1, Protected: 1, Candidate: 2, Unreferenced: 1, Size: 15, CandidateSize: 4, ReviewSize: 8}

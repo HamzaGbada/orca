@@ -341,6 +341,35 @@ inspected options are the effective ones. Sizing a log (`<id>-json.log` plus
 rotated `.1`, `.2.gz`… files) needs root, because
 `/var/lib/docker/containers` is root-only. Orca never truncates or deletes logs.
 
+**Log analysis (`orca logs`, step 100).** Per container:
+
+| Rotation | When | Growth and 30-day projection |
+|---|---|---|
+| `unlimited` | `json-file` without `max-size` (or `-1`) | average since the container was created: size / age, for containers at least an hour old with a measured size; projection = size + 30 × that |
+| `<max-size> × <max-file>` | `json-file` with `max-size` (one file by default), or `local` (20MiB × 5 by default) | none: the log takes at most max-size × max-file |
+| `not stored by Docker` | any other driver (journald, syslog, fluentd…) | none |
+| `none` | the `none` driver | none |
+
+The average assumes the log started with the container, which holds for an
+unlimited json-file log that nothing truncated. Exact rates from repeated
+measurements wait for the telemetry store (guide 07 §10). Rotation sizes are
+Docker's units: `10m` is 10MiB. On stderr: a warning per unlimited log with
+a known rate, and per large log, and the fix. `orca report` adds the
+30-day total of the unlimited logs (`In 30 days`).
+
+`orca logs --rotation` prints a `json-file` rotation from `logs.rotation`
+(default `max_size: 10m`, `max_file: 3`, at most 30MiB per container, in
+Docker's own syntax) as a `daemon.json` default (containers created
+afterwards only: existing ones keep their settings until recreated), a
+Compose `logging:` block, and `docker run --log-opt` flags, then lists the
+containers with unlimited logs. The `local` driver is mentioned as an
+alternative: it rotates by default, but tools that read the json-file
+directly can't read it.
+
+Orca does not truncate logs. Truncating a live `json-file` log behind the
+daemon is unsafe, and rotation is the fix. The guide allows controlled
+truncation only as a later, explicit opt-in.
+
 ## 13. API-reported vs measured usage
 
 `orca storage` compares the API's accounting (`docker system df`) with a

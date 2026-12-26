@@ -86,6 +86,7 @@ func Wire(cfg config.Config, dc Docker) *cli.Services {
 		Budgets:        cfg.Budgets,
 		BudgetPriority: cfg.BudgetPriority,
 		Recommend:      recommend.NewService(dc, recommend.Options{LargeLayer: cfg.LargeWritableLayer, CoWFile: cfg.CoWFileLarge, DataPaths: cfg.Volumes.ProtectedPaths}),
+		LogRotation:    cfg.LogRotation,
 
 		// The Remover reaches the executor only when a deleting run asks
 		// for one (ADR 0002, rule 4).

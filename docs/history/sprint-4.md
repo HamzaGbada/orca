@@ -647,7 +647,70 @@ had been deferred to this step. Docs described whiteouts
   `docs/storage-model.md` (§6 diagnostics, §7 accounting and guarantee),
   `configs/example.yaml`, README, CHANGELOG (Added).
 
+## Part 10: container log analysis (step 100) (2026-12-26)
+
+Released version at the time: v0.5.0; under `[Unreleased]`.
+
+### What existed
+
+Per container: log driver and options, `Unlimited` (json-file without
+max-size), size (root only) and `Large` (`logs.large_threshold`); the LOGS
+section of `orca report`.
+
+### Decisions (made with the user)
+
+- **Growth = lifetime average**: size / time since the container was
+  created, for unlimited logs; rotated logs show their cap. Snapshot rates
+  wait for the telemetry store (step 104).
+- **New `orca logs`**, plus an `In 30 days` row in `orca report`.
+- **Generator**: daemon.json, Compose and `docker run` from
+  `logs.rotation` (10m × 3), with the local driver as an alternative.
+- **No truncation** in this step.
+
+### Implemented
+
+- New module `internal/modules/logs`: `Storage` (unlimited, rotated,
+  external, none), `Entry`, `Analyze(inv, now)` (largest projection first),
+  `Projected30`, `rotation` (Docker's defaults: json-file one file, local
+  20MiB × 5; an unreadable option gives cap -1), `Rotation`,
+  `DefaultRotation`, `Validate`, `Cap`. Growth needs a measured size and a
+  container at least an hour old.
+- Config `logs.rotation.{max_size,max_file}` (Docker's syntax, validated as
+  Docker reads it), `Services.LogRotation`, bootstrap.
+- CLI `orca logs` (table, warnings and summary on stderr, `--json`,
+  `--rotation`); `report.Logs.Projected30` and the `In 30 days` row.
+- The flag was first named `--config`, which is already the global
+  config-file flag: the command panicked at start. Found in the smoke
+  test, renamed `--rotation`; `TestLogsCommand` runs the command through
+  `Run`, so a clash fails the tests.
+
+### Tests
+
+- `TestAnalyze` (every storage, the averages and the one-hour edge,
+  unmeasured and young logs, Docker's rotation defaults, unreadable
+  options, order, `Projected30`), `TestRotationValidate`,
+  `TestParseLogRotation`, `TestLogsCommand` (table, stderr, `--rotation`,
+  `--json`), `TestLogWarnings`, `TestReportLogProjection`, `TestSummarize`
+  (the fixture now has times: 65 bytes in 30 days), and `orca logs
+  --rotation` in the wired end-to-end test.
+- Mutations: 26, all caught (three survived first: zero max-size and
+  max-file options, and `--rotation` with no unlimited log; one first broke
+  the build and was redone).
+- Smoke test, read-only, on the host (not root): 14 containers, 9 with
+  unlimited logs (sizes not measured without root); the 5 flare containers
+  rotate at 10MiB × 5; an invalid `logs.rotation.max_size` is refused.
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite (177.5 s), no
+  `orca-it-*` resource and no new dangling volume left.
+- No new integration test: the driver is unchanged; the analysis is a pure
+  function of the inventory the existing tests collect from Docker.
+
+### Docs
+
+- `docs/storage-model.md` §12, `configs/example.yaml`, README, CHANGELOG
+  (Added).
+
 ### Next
 
-- Step 100 (07 §7): container-log growth analysis and rotation-configuration
-  recommendations, still no blind active-log deletion.
+- Step 101 (07 §8): the HOT/WARM/COLD/ICE heat model as a refinement input
+  to the scoring formula.

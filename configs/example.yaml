@@ -20,6 +20,11 @@ disk:
 logs:
   # Container logs at least this large are reported as large (decimal units).
   large_threshold: 100MB
+  # The json-file rotation orca logs --rotation suggests, in Docker's own
+  # units (10m = 10MiB): at most max_size x max_file per container.
+  rotation:
+    max_size: 10m
+    max_file: 3
 
 # orca recommend: a writable layer at least this large, and at least its
 # image's size, is "large generated data" that belongs in a bind mount or a

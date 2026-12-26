@@ -101,6 +101,8 @@ orca projects --budgets                 # projects against projects.<name>.max_s
 orca recommend                          # data that belongs in a volume: database files, copied-up image files, large output
 orca cache                              # build cache records: created, used, stale or dead, and their category
 orca report --summary                   # the short version
+orca logs                               # each container's log: size, rotation, growth/day, size in 30 days
+orca logs --rotation                    # a rotation setup: daemon.json, Compose logging:, docker run flags
 orca volumes --sort size                # every volume, largest first: kind, safety state, reason
 orca volumes --sort last-used           # least recently used first
 orca graph --open                       # interactive dependency graph in your browser

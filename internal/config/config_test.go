@@ -11,6 +11,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/modules/accounting"
 	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
+	"github.com/HamzaGbada/orca/internal/modules/logs"
 	"github.com/HamzaGbada/orca/internal/modules/scheduler"
 	"github.com/HamzaGbada/orca/internal/modules/volumes"
 	"github.com/HamzaGbada/orca/internal/shared/duration"
@@ -680,5 +681,21 @@ func TestParseBuildCache(t *testing.T) {
 	}
 	if cfg, _ := Parse(nil); cfg.GC.BuildCacheDeadAfter != gc.DefaultCacheDeadAfter || cfg.GC.BuildCacheMaxAge != nil {
 		t.Errorf("defaults: %v %v", cfg.GC.BuildCacheDeadAfter, cfg.GC.BuildCacheMaxAge)
+	}
+}
+
+func TestParseLogRotation(t *testing.T) {
+	if cfg, _ := Parse(nil); cfg.LogRotation != logs.DefaultRotation {
+		t.Errorf("default %+v", cfg.LogRotation)
+	}
+	cfg, err := Parse([]byte("logs:\n  rotation:\n    max_size: 50m\n    max_file: 2\n"))
+	if err != nil || cfg.LogRotation != (logs.Rotation{MaxSize: "50m", MaxFile: 2}) {
+		t.Errorf("%+v %v", cfg.LogRotation, err)
+	}
+	if cfg, err := Parse([]byte("logs:\n  rotation:\n    max_file: 7\n")); err != nil || cfg.LogRotation != (logs.Rotation{MaxSize: "10m", MaxFile: 7}) {
+		t.Errorf("one key: %+v %v", cfg.LogRotation, err)
+	}
+	if _, err := Parse([]byte("logs:\n  rotation:\n    max_file: 0\n")); err == nil || err.Error() != "logs.rotation.max_file must be 1 or more" {
+		t.Errorf("invalid: %v", err)
 	}
 }

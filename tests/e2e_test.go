@@ -75,6 +75,11 @@ func TestEndToEndCycleOnMockDocker(t *testing.T) {
 		t.Errorf("orca cache:\n%s", out)
 	}
 
+	// Logs, with the configured rotation.
+	if out, _ := orca(nil, "logs", "--rotation"); !strings.Contains(out, "# json-file rotation from logs.rotation: 10m × 3 files, at most 31.46MB per container.") {
+		t.Errorf("orca logs --rotation:\n%s", out)
+	}
+
 	// Dry run: the plan, nothing written, nothing removed.
 	out, _ = orca(nil, "gc", "--dry-run", "--all", "--include-review")
 	for _, want := range []string{"ORCA GC PLAN", "DELETION SET", "frees 2.35kB", "Nothing was changed."} {

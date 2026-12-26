@@ -118,6 +118,9 @@ func writeExplorer(w io.Writer, r report.Report, configSource string, largeLayer
 	row(w, "Total", "%s", logsLine(r.Logs))
 	row(w, "Unlimited growth", "%d of %d containers", r.Logs.Unlimited, r.Logs.Count)
 	row(w, "Large", "%d", r.Logs.Large)
+	if r.Logs.Projected30 > 0 {
+		row(w, "In 30 days", "%s for the unlimited logs, at their average growth (orca logs)", size(r.Logs.Projected30))
+	}
 
 	section(w, "POTENTIAL RECOVERY")
 	writeRecovery(w, r.Recovery)
