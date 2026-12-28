@@ -18,11 +18,13 @@ const (
 	Emergency Level = "EMERGENCY"
 )
 
-// Thresholds are used-space percentages at which each level starts.
+// Thresholds are used-space percentages at which each level starts, and
+// the free space below which the disk is at least WARNING (0: none).
 type Thresholds struct {
 	Warning   float64
 	Critical  float64
 	Emergency float64
+	MinFree   int64
 }
 
 // DefaultThresholds are used when the configuration sets none.
@@ -36,6 +38,19 @@ func (t Thresholds) Validate() error {
 	}
 	return nil
 }
+
+// Classify returns the pressure level for a used percentage and the free
+// bytes: at least WARNING below MinFree.
+func (t Thresholds) Classify(usedPercent float64, free int64) Level {
+	l := t.Level(usedPercent)
+	if l == Normal && free < t.MinFree {
+		return Warning
+	}
+	return l
+}
+
+// LowFree reports whether free is below MinFree.
+func (t Thresholds) LowFree(free int64) bool { return free < t.MinFree }
 
 // Level returns the pressure level for a used percentage.
 func (t Thresholds) Level(usedPercent float64) Level {
@@ -61,5 +76,5 @@ type Status struct {
 // Evaluate classifies a filesystem capacity.
 func Evaluate(c fsmeasure.Capacity, t Thresholds) Status {
 	used := c.UsedPercent()
-	return Status{Capacity: c, UsedPercent: used, Level: t.Level(used)}
+	return Status{Capacity: c, UsedPercent: used, Level: t.Classify(used, c.AvailBytes)}
 }

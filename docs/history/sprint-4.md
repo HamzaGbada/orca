@@ -1052,3 +1052,100 @@ steps 101 to 103 (steps up to 103 committed by the user; this one not).
 - Step 105 (07 §11): `orca daemon`: scheduler, disk-pressure triggers,
   concurrency lock, daemon-specific safety limits, Safety Level 1 by
   default (much of it exists since Sprint 3: check what is left).
+
+## Part 15: `orca daemon` limits, interval mode, `disk.min_free` (step 105) (2026-12-28)
+
+Released version at the time: v0.5.0; under `[Unreleased]`, alongside
+steps 101 to 104 (committed by the user up to 104; this one not).
+
+### What already existed (Sprint 3)
+
+`orca daemon` itself (S3-022): daily, weekly and disk-pressure modes on
+the NORMAL/WARNING/CRITICAL/EMERGENCY levels, the `gc.lock` run lock shared
+with manual runs, safety level 1 by default (levels 2 opt-in, 3 and 4
+refused), `on_error: abort` forced for daemon runs, `gc.max_deletion` as a
+byte cap, structured logs (`--json`), never on top of an unfinished run.
+Step 105 adds what guide 07 §11 / §11.1 still asked for.
+
+### Decisions (asked before implementing)
+
+- **Cycle caps**: max objects per run and max run time, both daemon-only;
+  no separate daemon byte cap (`gc.max_deletion` stays the one).
+- **Minimum free space**: `disk.min_free`.
+- **Interval mode**: added.
+- **Registry verification** (`require_registry_verification`): deferred
+  and documented: network calls to registries and their credentials;
+  level 1 deletes only SAFE images, and the other listed protections
+  (external volumes, running containers) already hold at every level.
+- The Unix-socket control surface is step 106, to be confirmed then.
+
+### What was implemented
+
+- `pressure.Thresholds.MinFree`, `Classify(used, free)` (at least WARNING
+  below MinFree), `LowFree`; `Evaluate` uses it, so `orca report` and
+  `orca metrics` show the raised level.
+- gc: `Policy.MinFree` (recorded as `policy.min_free`); the target goal
+  requires `max(target requirement, min_free − available)`;
+  `Selection.DiskFree`; `Goal.MaxObjects` → `Selection.MaxObjects`,
+  `HeldObjects` ("selecting it would exceed scheduler.max_objects (100 per
+  orca daemon cycle)"), a dependency unit counted whole; a note when the
+  goal is not reached.
+- executor: `Policy.MaxRunTime`: checked before each operation, from the
+  run's start; once reached, the rest is ABORTED ("the run reached
+  scheduler.max_run_time (30m): left for the next cycle") unless the run
+  already stopped for a failure (that reason stays); the run record has
+  `max_run_time`.
+- scheduler: `Interval` mode (at start, then every interval after the
+  last cycle; wakes ignored), `Config.MaxObjects` (default 100),
+  `MaxRunTime` (default 30m); the cycle passes the cap in its goal, uses
+  `Classify` with the free bytes in disk-pressure mode (trigger
+  `…, 8GB free (disk.min_free 10GB)`) and logs `left_for_next_cycle`.
+- config: `disk.min_free`, `scheduler.mode: interval`,
+  `scheduler.max_objects` (≥ 1), `scheduler.max_run_time` (≥ 1m).
+- bootstrap: daemon runs get `MaxRunTime`; manual runs don't.
+- `orca daemon` start log: `interval` (interval mode), `min_free`,
+  `max_objects`, `max_run_time`.
+
+### Tests
+
+- `TestMinFree`, `TestSelectMinFree`, `TestSelectMaxObjects`,
+  `TestRunStopsAtMaxRunTime`, `TestRunMaxRunTimeEdges` (exactly the
+  limit; a failure's reason kept), `TestCycleMaxObjects`, the min-free
+  trigger in `TestCycleDiskPressure`, interval in
+  `TestCycleDeletesSafeCandidates`, `TestRunInterval`,
+  `TestParseScheduler` (interval, caps and their errors),
+  `TestParseMinFree`, `TestDaemonStartsAndStops` (interval),
+  `TestDaemonLogsMinFree`.
+- Integration: `TestDaemonMaxObjectsOnRealDocker` (two throwaway stopped
+  containers, `max_objects=1`, interval mode: one deleted per cycle,
+  `left_for_next_cycle=1`); `TestDaemonCycleOnRealDocker` checks
+  `"max_run_time":"30m"` in the run record, `TestExecutorEndToEndOnRealDocker`
+  its absence for a manual run. `ourCycle` now narrows the plan to the
+  test's own candidates before selecting, so the host's own candidates
+  never count toward the cap.
+- Smoke test, read-only: with the thresholds above the host's 94.9%,
+  `orca report` showed NORMAL, and WARNING with `disk.min_free=20GB`
+  (15GB free); `orca plan` then required 5.02GB (20GB − free) with a met
+  target; bad values refused (`max_objects=0`, `max_run_time=10s`,
+  `mode=hourly`, `min_free=lots`). No daemon was run.
+- Mutations: 28, all caught after closing three gaps (the exact time
+  limit, a failure's reason overwritten, held kinds counted equal) and
+  one weak check (free bytes on a full disk); one that only broke the
+  build was redone as valid code. Two bootstrap mutants (no limit for the
+  daemon, a limit for manual runs) are caught by the integration tests.
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite; no `orca-it-*`
+  resource and no new dangling volume left.
+
+### Docs
+
+- `docs/gc-planning.md` §5 (min_free, max_objects, JSON fields) and §12
+  (interval mode, limits per cycle, registry verification deferred),
+  `docs/deletion-strategy.md` (status), `configs/example.yaml`, README,
+  CHANGELOG (Added, Changed).
+
+### Next
+
+- Step 106 (07 §11): the daemon's local control surface on a Unix domain
+  socket (`01-developer-guide.md` §5.3): the protocol is an open decision,
+  to confirm before implementing.

@@ -43,3 +43,26 @@ func TestEvaluateUsesDfFormula(t *testing.T) {
 		t.Errorf("got %v%% %s, want 80%% WARNING", st.UsedPercent, st.Level)
 	}
 }
+
+func TestMinFree(t *testing.T) {
+	th := DefaultThresholds
+	if th.Classify(50, 0) != Normal || th.LowFree(0) {
+		t.Errorf("no min_free: a full-looking disk by bytes stays NORMAL")
+	}
+	th.MinFree = 10
+	for _, c := range []struct {
+		used float64
+		free int64
+		want Level
+	}{{50, 9, Warning}, {50, 10, Normal}, {90, 9, Critical}, {96, 0, Emergency}} {
+		if got := th.Classify(c.used, c.free); got != c.want {
+			t.Errorf("Classify(%v, %d) = %s, want %s", c.used, c.free, got, c.want)
+		}
+	}
+	if !th.LowFree(9) || th.LowFree(10) {
+		t.Error("LowFree boundary")
+	}
+	if st := Evaluate(fsmeasure.Capacity{TotalBytes: 100, UsedBytes: 10, AvailBytes: 5}, th); st.Level != Warning {
+		t.Errorf("Evaluate: %s, want WARNING (5 free < 10)", st.Level)
+	}
+}

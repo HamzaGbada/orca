@@ -277,3 +277,30 @@ func TestSleep(t *testing.T) {
 		t.Errorf("cancelled: %v", n)
 	}
 }
+
+func TestRunInterval(t *testing.T) {
+	// At once, then every interval from the end of the last cycle; a wake
+	// changes nothing.
+	start := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	ctx, cancel := context.WithCancel(context.Background())
+	clock := &fakeClock{now: start, cancel: cancel, wakeAt: map[int]time.Duration{1: 20 * time.Second}}
+	var cycles []time.Time
+	cycle := func(context.Context) error {
+		cycles = append(cycles, clock.now)
+		clock.now = clock.now.Add(time.Minute) // a cycle takes a minute
+		if len(cycles) == 3 {
+			clock.stopAt = len(clock.naps) + 1
+		}
+		return nil
+	}
+	if err := Run(ctx, Config{Mode: Interval, Interval: 6 * time.Hour}, clock.Now, clock.Sleep, make(chan struct{}), cycle, func(time.Time) {}); err != nil {
+		t.Fatal(err)
+	}
+	want := []time.Time{start, start.Add(6*time.Hour + time.Minute), start.Add(12*time.Hour + 2*time.Minute)}
+	if len(cycles) != 3 || !cycles[0].Equal(want[0]) || !cycles[1].Equal(want[1]) || !cycles[2].Equal(want[2]) {
+		t.Errorf("cycles %v, want %v", cycles, want)
+	}
+	if next := (Config{Mode: Interval, Interval: time.Hour}).Next(start); !next.Equal(start.Add(time.Hour)) {
+		t.Errorf("next %s", next)
+	}
+}

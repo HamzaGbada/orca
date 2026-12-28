@@ -85,6 +85,22 @@ change CLI output and JSON fields.
   regularly (3 uses or more, every `E` ≤ `gc.heat.cold`) at least WARM
   until `2E` after its last use (`used every ~7 days (4 uses recorded),
   next use due`). Both can only delay a deletion.
+- **`orca daemon` limits per cycle**: `scheduler.max_objects` (default
+  100) deletions at most, the best-ranked first, a container and the image
+  needing it together or not at all (held as `max_objects`, logged as
+  `left_for_next_cycle`); `scheduler.max_run_time` (default 30m): after it,
+  what has not started is ABORTED and left for the next cycle, a removal
+  under way finishes, and the run ends normally (no `orca recover`
+  needed). Recorded in the audit log (`max_run_time`); manual runs have no
+  time limit.
+- **`scheduler.mode: interval`**: a full cycle at start, then every
+  `scheduler.interval` after the last one ended.
+- **`disk.min_free`** (default 0, off): free space to keep. Below it the
+  disk is at least WARNING (`orca report`, `orca daemon` in disk-pressure
+  mode, whose trigger says `…, 8GB free (disk.min_free 10GB)`), and the
+  deletion set frees enough to get back above it as well as down to
+  `disk.target`. Plans carry `policy.min_free`, `selection.disk_free` and
+  `selection.max_objects`.
 - **Heat model**: every container, image, volume and build cache record
   gets a usage tier, HOT, WARM, COLD or ICE, from its age since last use
   (`gc.heat.hot` 1d, `.warm` 7d, `.cold` 90d), one tier warmer when reused
@@ -150,6 +166,10 @@ change CLI output and JSON fields.
   as root with large volumes, and no "volume inode counts not measured"
   warning without root. `orca volumes`, `orca inventory` and `orca report`
   still count them.
+- `orca daemon` now deletes at most 100 candidates and runs at most 30
+  minutes per cycle by default: on a host with more, the rest goes in the
+  next cycles. Raise `scheduler.max_objects` / `scheduler.max_run_time` to
+  do more at once.
 - `orca report`'s 30-day log projection reads "at their measured or
   average growth"; `orca logs`' warning for an unlimited log says
   "measured by telemetry" when it is. `logs.Analyze` and

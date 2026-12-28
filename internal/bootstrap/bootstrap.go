@@ -121,8 +121,12 @@ func Wire(cfg config.Config, dc Docker) *cli.Services {
 			if info.Local() {
 				disk = executor.NewDisk(fs, info.DataRoot)
 			}
+			pol := cfg.Failures
+			if o.Mode == executor.ModeDaemon {
+				pol.MaxRunTime = cfg.Scheduler.MaxRunTime
+			}
 			return executor.New(dc, executor.NewInspector(dc), dc, executor.NewPlanner(planning, cfg.GC), disk,
-				history(cfg), o, cfg.Failures), nil
+				history(cfg), o, pol), nil
 		},
 		History:        func() (executor.History, error) { return executor.ReadHistory(history(cfg)) },
 		WriteMetrics:   func(text []byte) error { return history(cfg).Replace(metricsFile, text) },

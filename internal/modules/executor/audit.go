@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/HamzaGbada/orca/internal/modules/gc"
+	"github.com/HamzaGbada/orca/internal/shared/duration"
 )
 
 // Origin says what started a run, for the audit log.
@@ -35,6 +36,7 @@ type runRecord struct {
 	Origin
 	OnError    ErrorPolicy `json:"on_error"`
 	Retry      retryRecord `json:"retry"`
+	MaxRunTime string      `json:"max_run_time,omitempty"`
 	Plan       planRecord  `json:"plan"`
 	Operations int         `json:"operations"`
 	// Order lists the operations, in deletion order.
@@ -134,6 +136,7 @@ func (e *Executor) writeRun(p gc.Plan, ops []*Operation) {
 	}
 	e.write(runRecord{Record: "run", RunID: e.runID, Timestamp: now, Origin: e.origin, Operations: len(ops), Order: order,
 		OnError: e.policy.OnError, Retry: retryRecord{Attempts: e.policy.Retry.Attempts, Backoff: e.policy.Retry.Backoff.String()},
+		MaxRunTime: maxRunTime(e.policy.MaxRunTime),
 		Plan: planRecord{GeneratedAt: p.GeneratedAt, Snapshot: p.Inventory.Snapshot, PolicyVersion: p.Policy.Version,
 			Daemon: p.Daemon, Goal: p.Selection.Goal}})
 }
@@ -155,4 +158,11 @@ func (e *Executor) writeOperation(op *Operation, c gc.Candidate) {
 
 func (e *Executor) writeEnd() {
 	e.write(endRecord{Record: "end", Timestamp: e.now(), Report: e.report})
+}
+
+func maxRunTime(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	return duration.Format(d)
 }

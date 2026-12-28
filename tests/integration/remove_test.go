@@ -371,6 +371,9 @@ func checkAuditLog(t *testing.T, path, dir string, ops int) {
 		if r["record"] == "operation" && (r["status"] != "COMPLETED" || r["recovered"] == nil) {
 			t.Errorf("operation record: %v", r)
 		}
+		if _, ok := r["max_run_time"]; r["record"] == "run" && ok { // the daemon's limit only
+			t.Errorf("run record: %v", r)
+		}
 	}
 	if count["run"] != 1 || count["start"] != ops || count["operation"] != ops || count["end"] != 1 || len(lines) != 2+2*ops {
 		t.Errorf("records %v, want 1 run, %d start, %d operation, 1 end", count, ops, ops)
@@ -520,14 +523,16 @@ func TestDaemonCycleOnRealDocker(t *testing.T) {
 		t.Fatalf("audit logs %v", logs)
 	}
 	b, _ := os.ReadFile(logs[0])
-	if !strings.Contains(string(b), `"mode":"daemon","trigger":"daily"`) || !strings.Contains(string(b), `"on_error":"abort"`) {
+	if !strings.Contains(string(b), `"mode":"daemon","trigger":"daily"`) || !strings.Contains(string(b), `"on_error":"abort"`) ||
+		!strings.Contains(string(b), `"max_run_time":"30m"`) {
 		t.Errorf("run record: %s", strings.SplitN(string(b), "\n", 2)[0])
 	}
 }
 
 // ourCycle is orca daemon's cycle on svc, with its plans cut down to the
-// test's own resources (ours); it records their classes, what was
-// selected, and the log.
+// test's own resources (ours), before selecting (so that the host's own
+// candidates never count toward scheduler.max_objects) and after; it
+// records their classes, what was selected, and the log.
 func ourCycle(svc *cli.Services, ours map[string]bool) (scheduler.Cycle, map[string]gc.Class, *[]string, *bytes.Buffer) {
 	classes := map[string]gc.Class{}
 	selected := new([]string)
@@ -539,11 +544,10 @@ func ourCycle(svc *cli.Services, ours map[string]bool) (scheduler.Cycle, map[str
 			if err != nil {
 				return gc.Plan{}, err
 			}
+			a.Plan.Candidates = slices.DeleteFunc(a.Plan.Candidates, func(c gc.Candidate) bool { return !ours[c.ID] })
 			a.Select(g)
 			for _, c := range a.Plan.Candidates {
-				if ours[c.ID] {
-					classes[c.ID] = c.Class
-				}
+				classes[c.ID] = c.Class
 			}
 			var set []string
 			for _, id := range a.Plan.Selection.Candidates {
@@ -558,6 +562,60 @@ func ourCycle(svc *cli.Services, ours map[string]bool) (scheduler.Cycle, map[str
 			return svc.NewExecutor(ctx, o)
 		},
 	}, classes, selected, log
+}
+
+// TestDaemonMaxObjectsOnRealDocker: with two stopped containers and
+// scheduler.max_objects 1, a cycle deletes one; the next deletes the other.
+func TestDaemonMaxObjectsOnRealDocker(t *testing.T) {
+	e := connect(t)
+	ctx := context.Background()
+	w := newThrowaway(t, e)
+	second := w.container + "-2"
+	t.Cleanup(func() { _, _ = dockerCLI(t, "rm", "-f", second) })
+	ids := map[string]string{}
+	for _, name := range []string{w.container, second} {
+		if name == second {
+			if out, err := dockerCLI(t, "create", "--name", second, w.image, "/none"); err != nil {
+				t.Fatal(out)
+			}
+		}
+		id, err := dockerCLI(t, "inspect", "-f", "{{.Id}}", name)
+		if err != nil {
+			t.Fatal(id)
+		}
+		ids[name] = "container:" + strings.TrimSpace(id)
+	}
+	ours := map[string]bool{ids[w.container]: true, ids[second]: true}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	svc, err := bootstrap.Connect(ctx, cli.Options{Timeout: 10 * time.Second, Overrides: []string{
+		"gc.review.recent=0", "gc.stopped_container_retention=0",
+		"scheduler.enabled=true", "scheduler.mode=interval", "scheduler.max_objects=1",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	gone := func() int {
+		n := 0
+		for _, name := range []string{w.container, second} {
+			if _, err := dockerCLI(t, "inspect", name); err != nil {
+				n++
+			}
+		}
+		return n
+	}
+	for i, want := range []string{`left_for_next_cycle=1 max_objects=1`, `msg="gc run finished" trigger=interval outcome=SUCCESS completed=1`} {
+		cycle, classes, selected, log := ourCycle(svc, ours)
+		if err := cycle.Run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("cycle %d: classes %v, selected %v\n%s", i+1, classes, *selected, log.String())
+		if len(*selected) != 1 || gone() != i+1 || !strings.Contains(log.String(), want) {
+			t.Errorf("cycle %d: selected %v, %d gone", i+1, *selected, gone())
+		}
+	}
 }
 
 // TestDaemonLevelsOnRealDocker: level 0 deletes nothing; level 2 also

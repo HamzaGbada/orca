@@ -228,3 +228,61 @@ func TestPrioritize(t *testing.T) {
 		t.Errorf("selection %v, want the over-budget image first, though the smallest", s.Candidates)
 	}
 }
+
+// disk.min_free: the deletion set also frees enough to get back above it.
+func TestSelectMinFree(t *testing.T) {
+	p := noReview()
+	p.DiskTarget, p.MinFree = 95, 1400 // 95%: 500 to free; 1400 free: 1400
+	s := analyze(t, onDisk(threeImages().build(), 10000, 0), p).Select(Goal{})
+	if s.Required != 1400 || !slices.Equal(s.Candidates, []string{"image:sha256:a", "image:sha256:b"}) ||
+		s.DiskFree == nil || *s.DiskFree != 0 {
+		t.Errorf("min_free 1400: %+v", s)
+	}
+	p.MinFree = 400 // the target asks more
+	if s := analyze(t, onDisk(threeImages().build(), 10000, 0), p).Select(Goal{}); s.Required != 500 {
+		t.Errorf("target over min_free: required %d, want 500", s.Required)
+	}
+	p.DiskTarget, p.MinFree = 65, 1000 // 10% used, 900 free: 100 to free
+	if s := analyze(t, onDisk(threeImages().build(), 100, 900), p).Select(Goal{}); s.Required != 100 || len(s.Candidates) != 1 || *s.DiskFree != 900 {
+		t.Errorf("below the target, short of min_free: %+v", s)
+	}
+	p.MinFree = 900 // exactly free enough
+	if s := analyze(t, onDisk(threeImages().build(), 100, 900), p).Select(Goal{}); s.Required != 0 || !s.Reached {
+		t.Errorf("min_free met: %+v", s)
+	}
+	if a := analyze(t, onDisk(threeImages().build(), 100, 900), p); a.Plan.Policy.MinFree != 900 {
+		t.Errorf("plan policy min_free %d", a.Plan.Policy.MinFree)
+	}
+}
+
+// scheduler.max_objects: at most N candidates, a unit whole or not at all.
+func TestSelectMaxObjects(t *testing.T) {
+	inv := onDisk(newFixture().
+		image("sha256:x", []string{"x"}, tags("x:1"), digest("x@sha256:1"), sizes(5000, 0)).
+		container("old", "old", "sha256:x", "exited", daysAgo(60)).
+		image("sha256:b", []string{"b"}, tags("b:1"), digest("b@sha256:1"), sizes(500, 0)).
+		image("sha256:c", []string{"c"}, tags("c:1"), digest("c@sha256:1"), sizes(100, 0)).
+		build(), 10000, 0)
+	a := analyze(t, inv, noReview())
+	s := a.Select(Goal{All: true, MaxObjects: 1})
+	// x needs its container first: two objects, held; b fits, then neither
+	// c nor the container alone does.
+	if !slices.Equal(s.Candidates, []string{"image:sha256:b"}) || s.MaxObjects != 1 || s.HeldCount(HeldObjects) != 3 {
+		t.Errorf("max 1: %+v", s)
+	}
+	if got := a.SelectionStatus("image:sha256:c"); got != "not selected: selecting it would exceed scheduler.max_objects (1 per orca daemon cycle)" {
+		t.Errorf("status %q", got)
+	}
+	if s := a.Select(Goal{All: true, MaxObjects: 2}); !slices.Equal(s.Candidates, []string{"container:old", "image:sha256:x"}) {
+		t.Errorf("max 2: %v", s.Candidates)
+	}
+	if s := a.Select(Goal{All: true, MaxObjects: 4}); len(s.Candidates) != 4 || len(s.Held) != 0 {
+		t.Errorf("max 4: %+v", s)
+	}
+	p := noReview()
+	p.DiskTarget = 1 // all of it is not enough anyway
+	s = analyze(t, inv, p).Select(Goal{MaxObjects: 3})
+	if len(s.Candidates) != 3 || s.Reached || !strings.Contains(s.Note, "; scheduler.max_objects (3) held back 1 candidate(s)") {
+		t.Errorf("target, max 3: %+v", s)
+	}
+}

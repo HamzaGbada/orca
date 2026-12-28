@@ -8,12 +8,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/docker/go-units"
+
 	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/inventory"
 	"github.com/HamzaGbada/orca/internal/modules/scheduler"
 	"github.com/HamzaGbada/orca/internal/modules/telemetry"
 	usagerec "github.com/HamzaGbada/orca/internal/modules/usage"
+	"github.com/HamzaGbada/orca/internal/shared/duration"
 )
 
 // daemonCmd is orca daemon (S3-022): GC on the configured schedule, at
@@ -124,9 +127,15 @@ func daemonCmd(*flag.FlagSet) func(context.Context, *env) error {
 			attrs = append(attrs, "at", c.At.String())
 		case scheduler.Weekly:
 			attrs = append(attrs, "day", c.Day.String(), "at", c.At.String())
+		case scheduler.Interval:
+			attrs = append(attrs, "interval", c.Interval.String())
 		case scheduler.DiskPressure:
 			attrs = append(attrs, "interval", c.Interval.String(), "warning", e.svc.Disk.Warning)
+			if e.svc.Disk.MinFree > 0 {
+				attrs = append(attrs, "min_free", units.HumanSize(float64(e.svc.Disk.MinFree)))
+			}
 		}
+		attrs = append(attrs, "max_objects", c.MaxObjects, "max_run_time", duration.Format(c.MaxRunTime))
 		attrs = append(attrs, "metrics_file", e.svc.MetricsFile, "usage_file", e.svc.UsageFile, "telemetry", e.svc.Telemetry.Enabled)
 		log.Info("orca daemon started", attrs...)
 		next := func(at time.Time) { log.Info("next gc", "at", at.Format(time.RFC3339)) }

@@ -88,6 +88,7 @@ type PolicyRef struct {
 	// Projects are the per-project policies, by project name.
 	Projects    map[string]ProjectRef `json:"projects,omitempty"`
 	DiskTarget  float64               `json:"disk_target"`
+	MinFree     int64                 `json:"min_free,omitempty"`
 	MaxDeletion int64                 `json:"max_deletion,omitempty"`
 
 	// The build cache lifecycle and category policy (gc.build_cache).

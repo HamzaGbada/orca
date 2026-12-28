@@ -44,16 +44,19 @@ type Cycle struct {
 // logs what it would delete. What happens is logged; it returns only an
 // error that must end the daemon (ErrNoDisk).
 //
-//   - daily, weekly: every allowed candidate (gc.max_deletion still caps it);
-//   - disk-pressure: nothing below the WARNING threshold, else allowed
-//     candidates until disk.target.
+//   - daily, weekly, interval: every allowed candidate;
+//   - disk-pressure: nothing below the WARNING threshold (or with
+//     disk.min_free free), else allowed candidates until disk.target and
+//     disk.min_free.
+//
+// gc.max_deletion and MaxObjects cap the deletion set, MaxRunTime the run.
 func (c Cycle) Run(ctx context.Context) error {
 	trigger, level := string(c.Config.Mode), c.Config.Level
 	goal := gc.Goal{All: true}
 	if c.Config.Mode == DiskPressure {
 		goal = gc.Goal{}
 	}
-	goal.IncludeReview = level >= PolicyApproved
+	goal.IncludeReview, goal.MaxObjects = level >= PolicyApproved, c.Config.MaxObjects
 	p, err := c.Plan(ctx, goal)
 	if err != nil {
 		c.Log.Error("planning failed; nothing deleted", "trigger", trigger, "error", err)
@@ -63,13 +66,16 @@ func (c Cycle) Run(ctx context.Context) error {
 		if p.Selection.DiskUsed == nil {
 			return ErrNoDisk
 		}
-		used := *p.Selection.DiskUsed
-		level := c.Disk.Level(used)
+		used, free := *p.Selection.DiskUsed, *p.Selection.DiskFree
+		level := c.Disk.Classify(used, free)
 		if level == pressure.Normal {
 			c.Log.Info("disk below the warning threshold; nothing to do", "used", fmt.Sprintf("%.1f%%", used), "level", level)
 			return nil
 		}
 		trigger = fmt.Sprintf("disk-pressure %s %.1f%%", level, used)
+		if c.Disk.LowFree(free) {
+			trigger += fmt.Sprintf(", %s free (disk.min_free %s)", units.HumanSize(float64(free)), units.HumanSize(float64(c.Disk.MinFree)))
+		}
 	}
 	if len(p.Selection.Candidates) == 0 {
 		c.Log.Info("nothing to delete", "trigger", trigger, "note", p.Selection.Note)
@@ -98,14 +104,18 @@ func (c Cycle) Run(ctx context.Context) error {
 		c.Log.Error("cannot start the run; nothing deleted", "trigger", trigger, "error", err)
 		return nil
 	}
-	c.Log.Info("gc run", "trigger", trigger, "safety_level", level, "candidates", len(p.Selection.Candidates), "estimate", estimate)
+	attrs := []any{"trigger", trigger, "safety_level", level, "candidates", len(p.Selection.Candidates), "estimate", estimate}
+	if n := p.Selection.HeldCount(gc.HeldObjects); n > 0 {
+		attrs = append(attrs, "left_for_next_cycle", n, "max_objects", c.Config.MaxObjects)
+	}
+	c.Log.Info("gc run", attrs...)
 	ops, err := x.Run(ctx, p)
 	if ops == nil { // refused before anything was touched
 		c.Log.Error("gc run refused; nothing deleted", "trigger", trigger, "error", err)
 		return nil
 	}
 	r := x.Report()
-	attrs := []any{"trigger", trigger, "outcome", r.Outcome, "completed", r.Completed, "failed", r.Failed,
+	attrs = []any{"trigger", trigger, "outcome", r.Outcome, "completed", r.Completed, "failed", r.Failed,
 		"skipped", r.Skipped, "aborted", r.Aborted, "recovered", units.HumanSize(float64(r.Recovered)), "audit_log", x.Log()}
 	switch {
 	case err != nil:

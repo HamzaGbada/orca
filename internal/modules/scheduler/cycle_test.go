@@ -36,8 +36,13 @@ type harness struct {
 	log     bytes.Buffer
 }
 
+// plan has 1GB free when the disk is known (used).
 func plan(used *float64, classes ...gc.Class) gc.Plan {
 	p := gc.Plan{Selection: &gc.Selection{DiskUsed: used, Candidates: []string{}, Recovered: 300}}
+	if used != nil {
+		free := int64(1e9)
+		p.Selection.DiskFree = &free
+	}
 	for i, c := range classes {
 		id := "image:" + string(rune('a'+i))
 		p.Candidates = append(p.Candidates, gc.Candidate{ID: id, Class: c})
@@ -71,7 +76,7 @@ func newHarness() *harness {
 func pct(v float64) *float64 { return &v }
 
 func TestCycleDeletesSafeCandidates(t *testing.T) {
-	for _, mode := range []Mode{Daily, Weekly} {
+	for _, mode := range []Mode{Daily, Weekly, Interval} {
 		h := newHarness()
 		if err := h.cycle(mode, plan(nil, gc.Safe, gc.Safe), nil, nil).Run(context.Background()); err != nil {
 			t.Fatal(err)
@@ -114,6 +119,18 @@ func TestCycleDiskPressure(t *testing.T) {
 		want := fmt.Sprintf("disk-pressure %s %.1f%%", level, used)
 		if h.goals[0] != (gc.Goal{}) || len(h.origins) != 1 || h.origins[0].Trigger != want || h.x.ran == nil {
 			t.Errorf("%.1f%%: goals %+v origins %+v, want trigger %q", used, h.goals, h.origins, want)
+		}
+	}
+	// Below WARNING, under disk.min_free: WARNING.
+	for minFree, want := range map[int64]string{1e9 + 1: "disk-pressure WARNING 50.0%, 1GB free (disk.min_free 1GB)", 1e9: ""} {
+		h = newHarness()
+		c := h.cycle(DiskPressure, plan(pct(50), gc.Safe), nil, nil)
+		c.Disk.MinFree = minFree
+		if err := c.Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if want == "" && len(h.origins) != 0 || want != "" && (len(h.origins) != 1 || h.origins[0].Trigger != want) {
+			t.Errorf("min_free %d: origins %+v\n%s", minFree, h.origins, h.log.String())
 		}
 	}
 	// A remote daemon: the daemon must stop.
@@ -235,5 +252,23 @@ func TestCycleLevel2TakesReview(t *testing.T) {
 		if h.x.ran != nil || !strings.Contains(h.log.String(), "safety_level=2 candidate=image:b class="+string(class)) {
 			t.Errorf("%s ran at level 2\n%s", class, h.log.String())
 		}
+	}
+}
+
+// scheduler.max_objects caps the deletion set; what it held is logged.
+func TestCycleMaxObjects(t *testing.T) {
+	h := newHarness()
+	p := plan(nil, gc.Safe, gc.Safe)
+	p.Selection.Held = []gc.Held{{ID: "image:c", Kind: gc.HeldObjects}, {ID: "image:d", Kind: gc.HeldBlocked}, {ID: "image:e", Kind: gc.HeldBlocked}}
+	c := h.cycle(Daily, p, nil, nil)
+	c.Config.MaxObjects = 2
+	if err := c.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if h.goals[0] != (gc.Goal{All: true, MaxObjects: 2}) {
+		t.Errorf("goal %+v", h.goals[0])
+	}
+	if want := `msg="gc run" trigger=daily safety_level=1 candidates=2 estimate=300B left_for_next_cycle=1 max_objects=2`; !strings.Contains(h.log.String(), want) {
+		t.Errorf("missing %q in\n%s", want, h.log.String())
 	}
 }

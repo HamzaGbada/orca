@@ -16,6 +16,9 @@ disk:
   # deletion set). Must be below warning; unset, it is 65% or 5 points
   # below warning, whichever is lower.
   target: 65%
+  # Free space to keep, whatever the percentage: below it the disk is at
+  # least WARNING, and orca gc frees enough to get back above it (0 = off).
+  min_free: 0
 
 logs:
   # Container logs at least this large are reported as large (decimal units).
@@ -205,11 +208,14 @@ scheduler:
   enabled: false
   level: 1                         # 0: plan and log only; 1: SAFE candidates; 2: also REVIEW
                                    # ones the deletion policy allows (3 and 4: not available yet)
-  mode: daily                      # daily, weekly or disk-pressure
+  mode: daily                      # daily, weekly, interval or disk-pressure
   at: "03:00"                      # daily and weekly: local time
   day: sunday                      # weekly
-  interval: 15m                    # disk-pressure: how often the disk is checked (1m to 24h);
-                                   # runs at WARNING or above, until disk.target
+  interval: 15m                    # interval: how often GC runs; disk-pressure: how often the
+                                   # disk is checked (1m to 24h); runs at WARNING or above
+                                   # (or under disk.min_free free), until disk.target
+  max_objects: 100                 # at most this many deletions per cycle; the rest wait
+  max_run_time: 30m                # what has not started after this waits for the next cycle
 
 # Named Docker daemons, used with --host <name> (none by default). See
 # docs/remote.md.

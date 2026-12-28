@@ -155,7 +155,9 @@ func TestDaemonStartsAndStops(t *testing.T) {
 		want []string
 	}{
 		{scheduler.Config{Enabled: true, Level: scheduler.SafeOnly, Mode: scheduler.Daily, At: scheduler.Clock{Hour: 3}, Interval: time.Minute}, false,
-			[]string{`level=INFO msg="orca daemon started" mode=daily safety_level=1 config=/etc/orca/config.yaml at=03:00`, `msg="next gc" at=`, `msg="orca daemon stopped"`}},
+			[]string{`level=INFO msg="orca daemon started" mode=daily safety_level=1 config=/etc/orca/config.yaml at=03:00 max_objects=0 max_run_time=0`, `msg="next gc" at=`, `msg="orca daemon stopped"`}},
+		{scheduler.Config{Enabled: true, Level: scheduler.SafeOnly, Mode: scheduler.Interval, Interval: 6 * time.Hour, MaxObjects: 100, MaxRunTime: 30 * time.Minute}, false,
+			[]string{`mode=interval safety_level=1 config=/etc/orca/config.yaml interval=6h0m0s max_objects=100 max_run_time=30m`, `msg="next gc" at=`}},
 		{scheduler.Config{Enabled: true, Level: scheduler.SafeOnly, Mode: scheduler.Weekly, At: scheduler.Clock{Hour: 4, Minute: 30}, Day: time.Saturday, Interval: time.Minute}, false,
 			[]string{`mode=weekly safety_level=1 config=/etc/orca/config.yaml day=Saturday at=04:30`}},
 		{scheduler.Config{Enabled: true, Level: scheduler.PolicyApproved, Mode: scheduler.Weekly, At: scheduler.Clock{Hour: 4}, Interval: time.Minute}, true,
@@ -248,5 +250,21 @@ func TestDaemonRecordsTelemetry(t *testing.T) {
 			!strings.Contains(errOut.String(), "telemetry=true") {
 			t.Errorf("files %v\n%s", names, errOut.String())
 		}
+	}
+}
+
+func TestDaemonLogsMinFree(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c := scheduler.Config{Enabled: true, Level: scheduler.SafeOnly, Mode: scheduler.DiskPressure, Interval: 15 * time.Minute}
+	connect := func(ctx context.Context, o Options) (*Services, error) {
+		s, err := withScheduler(c)(ctx, o)
+		s.Disk.MinFree = 10e9
+		return s, err
+	}
+	var out, errOut bytes.Buffer
+	if code := Run(ctx, []string{"daemon"}, strings.NewReader(""), &out, &errOut, connect); code != exitOK ||
+		!strings.Contains(errOut.String(), `interval=15m0s warning=70 min_free=10GB max_objects=0`) {
+		t.Errorf("exit %d\n%s", code, errOut.String())
 	}
 }

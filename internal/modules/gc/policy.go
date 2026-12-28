@@ -87,6 +87,9 @@ type Policy struct {
 	// DiskTarget is the used percentage of the data-root filesystem that
 	// the deletion set aims for (disk.target).
 	DiskTarget float64
+	// MinFree is the free space the deletion set also aims for
+	// (disk.min_free); 0: none.
+	MinFree int64
 	// MaxDeletion caps the bytes one deletion set may free (gc.max_deletion);
 	// 0 sets no cap.
 	MaxDeletion int64

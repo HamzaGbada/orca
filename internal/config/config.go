@@ -128,6 +128,7 @@ type file struct {
 		Critical  *percent `yaml:"critical"`
 		Emergency *percent `yaml:"emergency"`
 		Target    *percent `yaml:"target"`
+		MinFree   *size    `yaml:"min_free"`
 	} `yaml:"disk"`
 	Logs *struct {
 		LargeThreshold *size `yaml:"large_threshold"`
@@ -201,12 +202,14 @@ type file struct {
 	ProjectAccounting *string `yaml:"project_accounting"`
 
 	Scheduler *struct {
-		Enabled  *bool   `yaml:"enabled"`
-		Level    *int    `yaml:"level"`
-		Mode     *string `yaml:"mode"`
-		At       *string `yaml:"at"`
-		Day      *string `yaml:"day"`
-		Interval *dur    `yaml:"interval"`
+		Enabled    *bool   `yaml:"enabled"`
+		Level      *int    `yaml:"level"`
+		Mode       *string `yaml:"mode"`
+		At         *string `yaml:"at"`
+		Day        *string `yaml:"day"`
+		Interval   *dur    `yaml:"interval"`
+		MaxObjects *int    `yaml:"max_objects"`
+		MaxRunTime *dur    `yaml:"max_run_time"`
 	} `yaml:"scheduler"`
 
 	Recommend *struct {
@@ -417,6 +420,8 @@ func Parse(data []byte) (Config, error) {
 		setIf(&cfg.Disk.Warning, (*float64)(d.Warning))
 		setIf(&cfg.Disk.Critical, (*float64)(d.Critical))
 		setIf(&cfg.Disk.Emergency, (*float64)(d.Emergency))
+		setIf(&cfg.Disk.MinFree, (*int64)(d.MinFree))
+		cfg.GC.MinFree = cfg.Disk.MinFree
 	}
 	if l := f.Logs; l != nil {
 		setIf(&cfg.LargeLogBytes, (*int64)(l.LargeThreshold))
@@ -618,6 +623,14 @@ func Parse(data []byte) (Config, error) {
 		if err := parseScheduler(&cfg.Scheduler, s.Enabled, s.Level, s.Mode, s.At, s.Day, (*time.Duration)(s.Interval)); err != nil {
 			return Config{}, err
 		}
+		setIf(&cfg.Scheduler.MaxObjects, s.MaxObjects)
+		setIf(&cfg.Scheduler.MaxRunTime, (*time.Duration)(s.MaxRunTime))
+		if cfg.Scheduler.MaxObjects < 1 {
+			return Config{}, fmt.Errorf("scheduler.max_objects: %d must be at least 1", cfg.Scheduler.MaxObjects)
+		}
+		if cfg.Scheduler.MaxRunTime < time.Minute {
+			return Config{}, fmt.Errorf("scheduler.max_run_time: %s must be at least 1m", cfg.Scheduler.MaxRunTime)
+		}
 	}
 	if len(f.Hosts) > 0 {
 		cfg.Hosts = make(map[string]Host, len(f.Hosts))
@@ -649,10 +662,10 @@ func parseScheduler(c *scheduler.Config, enabled *bool, level *int, mode, at, da
 	}
 	if mode != nil {
 		switch m := scheduler.Mode(*mode); m {
-		case scheduler.Daily, scheduler.Weekly, scheduler.DiskPressure:
+		case scheduler.Daily, scheduler.Weekly, scheduler.DiskPressure, scheduler.Interval:
 			c.Mode = m
 		default:
-			return fmt.Errorf("scheduler.mode: %q is not daily, weekly or disk-pressure", *mode)
+			return fmt.Errorf("scheduler.mode: %q is not daily, weekly, interval or disk-pressure", *mode)
 		}
 	}
 	if at != nil {

@@ -19,6 +19,9 @@ type Goal struct {
 	All bool
 	// IncludeReview makes REVIEW candidates eligible, after SAFE ones.
 	IncludeReview bool
+	// MaxObjects, when positive, caps how many candidates are selected
+	// (scheduler.max_objects: one orca daemon cycle).
+	MaxObjects int
 }
 
 // Goal kinds.
@@ -38,9 +41,12 @@ type Selection struct {
 	// DiskUsed is the used percentage at snapshot time; nil when unknown
 	// (a remote daemon).
 	DiskUsed *float64 `json:"disk_used,omitempty"`
+	// DiskFree is the free bytes at snapshot time; nil when unknown.
+	DiskFree *int64 `json:"disk_free,omitempty"`
 	// Required is what the goal asks to free; 0 with the goal "all".
 	Required    int64 `json:"required"`
 	MaxDeletion int64 `json:"max_deletion,omitempty"`
+	MaxObjects  int   `json:"max_objects,omitempty"`
 	// Candidates are the selected candidate IDs in deletion order: a
 	// topological order of the deletion graph (each after every candidate
 	// that must be removed before it), then build cache, containers,
@@ -56,14 +62,15 @@ type Selection struct {
 	// Note explains an empty or insufficient selection.
 	Note string `json:"note,omitempty"`
 	// Held are eligible candidates left out before the goal was met:
-	// blocked by what must be removed first, or over gc.max_deletion.
+	// blocked by what must be removed first, over gc.max_deletion, or over
+	// the goal's MaxObjects.
 	Held []Held `json:"held,omitempty"`
 }
 
 // Held is an eligible candidate the selection had to leave out.
 type Held struct {
 	ID string `json:"id"`
-	// Kind is HeldBlocked or HeldCapped.
+	// Kind is HeldBlocked, HeldCapped or HeldObjects.
 	Kind   string `json:"kind"`
 	Reason string `json:"reason"`
 }
@@ -72,6 +79,7 @@ type Held struct {
 const (
 	HeldBlocked = "blocked"      // something that must go first can't be selected
 	HeldCapped  = "max_deletion" // it would push the selection over gc.max_deletion
+	HeldObjects = "max_objects"  // it would push the selection over the goal's MaxObjects
 )
 
 // Select computes the deletion set for a goal and records it in the plan.
@@ -85,11 +93,11 @@ func (a *Analysis) Select(g Goal) Selection {
 
 func (a *Analysis) selection(g Goal) Selection {
 	p := a.policy
-	s := Selection{IncludeReview: g.IncludeReview, MaxDeletion: p.MaxDeletion, RecoveredExact: true, Candidates: []string{}}
+	s := Selection{IncludeReview: g.IncludeReview, MaxDeletion: p.MaxDeletion, MaxObjects: g.MaxObjects, RecoveredExact: true, Candidates: []string{}}
 	disk := a.ix.inv.Disk
 	if disk != nil {
-		used := disk.UsedPercent
-		s.DiskUsed = &used
+		used, free := disk.UsedPercent, disk.AvailBytes
+		s.DiskUsed, s.DiskFree = &used, &free
 	}
 	switch {
 	case g.All:
@@ -102,7 +110,7 @@ func (a *Analysis) selection(g Goal) Selection {
 			s.Note = "the disk usage of this daemon is unknown (remote host): use --free <size> or --all"
 			return s
 		}
-		s.Required = required(disk.Capacity, p.DiskTarget)
+		s.Required = max(required(disk.Capacity, p.DiskTarget), p.MinFree-disk.AvailBytes)
 		if s.Required == 0 {
 			s.Reached = true
 			s.Note = fmt.Sprintf("the disk is %.1f%% used, already below the %g%% target: nothing needs to go (use --free <size> or --all)", disk.UsedPercent, p.DiskTarget)
@@ -124,6 +132,10 @@ func (a *Analysis) selection(g Goal) Selection {
 		unit, why := a.unit(c.ID, selected, g.IncludeReview)
 		if why != "" {
 			s.Held = append(s.Held, Held{c.ID, HeldBlocked, why})
+			continue
+		}
+		if g.MaxObjects > 0 && len(s.Candidates)+len(unit) > g.MaxObjects {
+			s.Held = append(s.Held, Held{c.ID, HeldObjects, fmt.Sprintf("selecting it would exceed scheduler.max_objects (%d per orca daemon cycle)", g.MaxObjects)})
 			continue
 		}
 		// What the selection would free with the unit: its own sizes, plus
@@ -176,6 +188,8 @@ func (a *Analysis) selection(g Goal) Selection {
 		s.Note = fmt.Sprintf("the allowed candidates free %s, short of the %s needed", atLeastText(s.Recovered, s.RecoveredExact), sizeText(s.Required))
 		if capped := s.HeldCount(HeldCapped); capped > 0 {
 			s.Note += fmt.Sprintf("; gc.max_deletion (%s) held back %d candidate(s)", sizeText(p.MaxDeletion), capped)
+		} else if n := s.HeldCount(HeldObjects); n > 0 {
+			s.Note += fmt.Sprintf("; scheduler.max_objects (%d) held back %d candidate(s)", g.MaxObjects, n)
 		} else if n := a.countClass(Review); !g.IncludeReview && n > 0 {
 			s.Note += fmt.Sprintf("; --include-review would add %d REVIEW candidate(s)", n)
 		}

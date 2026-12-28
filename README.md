@@ -91,6 +91,7 @@ orca gc --execute gc-plan-<time>.yaml   # delete it, after you type DELETE <size
 orca gc --interactive                   # Delete? [y/N] for each candidate, then DELETE <size> for the approved ones
 orca recover                            # after a crash mid-run: reconcile its log with Docker (deletes nothing)
 orca daemon                             # GC on a schedule (scheduler: in the config, off by default), safety level 1: SAFE only
+orca daemon --set scheduler.mode=interval --set scheduler.interval=6h   # every 6 hours instead of daily
 orca metrics                            # orca_storage_bytes, orca_reclaimable_bytes{class="safe"}, ...: one "name value" per line
 orca metrics --json | jq .storage_bytes # the same for scripts; orca daemon also rewrites <history dir>/metrics.txt each cycle
 orca report                             # what Docker uses and what could be reclaimed
@@ -200,7 +201,9 @@ resource per call, never forced, and only from `orca gc --interactive` or
 `orca gc --execute`, after a confirmation typed on a terminal, or from
 `orca daemon` once `scheduler.enabled: true` is set, and then only what its
 safety level allows (by default SAFE resources only, never PROTECTED or
-EXTERNAL ones), stopping at the first failure. Right before
+EXTERNAL ones), at most 100 deletions and 30 minutes per cycle
+(`scheduler.max_objects`, `scheduler.max_run_time`), stopping at the first
+failure. Right before
 each removal Orca looks at Docker again and deletes only what is still SAFE,
 in the exact sense of the [developer guide](docs/gc-planning.md#11-executing-a-plan):
 not a GC root nor reachable from one, nothing referencing it, allowed by your

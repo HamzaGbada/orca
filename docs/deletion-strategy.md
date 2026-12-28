@@ -1781,9 +1781,9 @@ to one small batch.
 
 **Status:** partly **Done** with `orca daemon`: one GC at a time (the
 `gc.lock` run lock), stop at the first error (`on_error: abort` forced),
-Level 1 by default (`scheduler.level`), and `gc.max_deletion` as the per-run
-byte cap. Object-count
-and run-time limits are **Sprint 4** (§11 of its plan).
+Level 1 by default (`scheduler.level`), `gc.max_deletion` as the per-run
+byte cap, and since Sprint 4 `scheduler.max_objects` (default 100) and
+`scheduler.max_run_time` (default 30m) per daemon cycle.
 
 ---
 

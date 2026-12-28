@@ -471,6 +471,7 @@ func (a *Analysis) assemble(inv inventory.Inventory) Plan {
 			Types:                     a.policy.Types,
 			Projects:                  projectRefs(a.policy.Projects),
 			DiskTarget:                a.policy.DiskTarget,
+			MinFree:                   a.policy.MinFree,
 			MaxDeletion:               a.policy.MaxDeletion,
 
 			BuildCacheDeadAfter: duration.Format(a.policy.BuildCacheDeadAfter),

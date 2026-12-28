@@ -309,12 +309,15 @@ why. Choosing never changes a class.
 
 | Goal | Flag | Required |
 |---|---|---|
-| reach the disk target | (default) | used − `disk.target` × (used + available), with df's formula; nothing if already below the target, and nothing on a remote daemon, whose disk Orca can't measure |
+| reach the disk target | (default) | used − `disk.target` × (used + available), with df's formula, or `disk.min_free` − available if that is more; nothing if already below the target with enough free, and nothing on a remote daemon, whose disk Orca can't measure |
 | free a fixed amount | `--free <size>` | the size |
 | everything allowed | `--all` | — |
 
 `disk.target` (default 65%, or 5 points below `disk.warning` if that is
-lower) must be below `disk.warning`.
+lower) must be below `disk.warning`. `disk.min_free` (default 0, off) is
+the free space to keep: below it, the disk is at least WARNING whatever its
+percentage (`orca report`, `orca metrics`, `orca daemon` in disk-pressure
+mode), and the deletion set frees enough to get back above it.
 
 **Funnel.** A candidate is eligible when it is SAFE (or REVIEW, with
 `--include-review`) and the [deletion policy](#7-deletion-policy) doesn't
@@ -352,7 +355,9 @@ keep their places. See [build-cache.md](build-cache.md).
 - **Cap.** `gc.max_deletion` (default 0, no cap) bounds what one set frees,
   shared layers included. A candidate that would cross it is left out, and
   smaller ones may still fit. Without root, some layer sizes are lower
-  bounds, so the cap applies to the lower bound.
+  bounds, so the cap applies to the lower bound. `orca daemon` also caps
+  the number of candidates (`scheduler.max_objects`, §12), held as
+  `max_objects`.
 
 Projected recovery is a lower bound ("at least") whenever a size is, so a
 target reported as reached is reached.
@@ -384,11 +389,11 @@ writes the same fields, in the same order, as YAML, to be read by people
 | `generated_at`, `inventory.collected_at` | snapshot time |
 | `inventory.snapshot` | hash of every resource's identity and state: same hash, same Docker state |
 | `daemon` | `id` (the daemon's ID, stable across restarts), `address`, `version`, `data_root`, `storage_driver` |
-| `policy` | effective settings, including `types`, `projects` (deletion policy), `disk_target` and `max_deletion`, and `version` (hash): same hash, same policy |
+| `policy` | effective settings, including `types`, `projects` (deletion policy), `disk_target`, `min_free` and `max_deletion`, and `version` (hash): same hash, same policy |
 | `totals` | `safe`, `safe_and_review`, their `_exact` flags, shared-layer parts |
 | `kept` | counts of in-use resources by type |
 | `candidates[]` | `id`, `type`, `name`, `resource_id`, `class`, `summary`, `reasons`, `total_size`, `reclaimable_size`, `reclaim_exact`, `score`, `reclaim_score`, `safety_score`, `score_breakdown`, `risk`, `efficiency`, `remove_first`, `deletion` (`enabled`, `enabled_by`, `min_score`, `min_score_by`, `skip`), `project`, `created`, `last_used` |
-| `selection` | the deletion set: `goal` (`target`, `free`, `all`), `include_review`, `disk_target`, `disk_used`, `required`, `max_deletion`, `candidates` (IDs, in deletion order), `recovered`, `recovered_exact`, `disk_after`, `reached`, `note`, `held` (`id`, `kind`: `blocked` or `max_deletion`, `reason`) |
+| `selection` | the deletion set: `goal` (`target`, `free`, `all`), `include_review`, `disk_target`, `disk_used`, `disk_free`, `required`, `max_deletion`, `max_objects` (daemon cycles), `candidates` (IDs, in deletion order), `recovered`, `recovered_exact`, `disk_after`, `reached`, `note`, `held` (`id`, `kind`: `blocked`, `max_deletion` or `max_objects`, `reason`) |
 | `layer_sizes` | `layerdb`, `inferred` or `unavailable` |
 | `warnings` | data that could not be collected |
 
@@ -591,7 +596,9 @@ so:
   (or `--set`): that setting replaces the typed confirmation.
 - **Only what its safety level allows** (`scheduler.level`): every cycle
   takes a fresh look at Docker, makes a new plan, and selects within
-  `gc.max_deletion`:
+  `gc.max_deletion` and at most `scheduler.max_objects` candidates
+  (default 100, the best-ranked first; a container and the image that
+  needs it go together or wait together):
 
   | Level | What a cycle deletes |
   |---|---|
@@ -623,7 +630,24 @@ When it runs (`scheduler.mode`):
 |---|---|---|
 | `daily` | every day at `scheduler.at` (local time, default 03:00) | every candidate the level allows |
 | `weekly` | every `scheduler.day` (default sunday) at `scheduler.at` | every candidate the level allows |
-| `disk-pressure` | at start, then every `scheduler.interval` (default 15m, 1m to 24h) | nothing below the WARNING threshold (`disk.warning`); otherwise allowed candidates until `disk.target` |
+| `interval` | at start, then every `scheduler.interval` (1m to 24h) after the last cycle ended | every candidate the level allows |
+| `disk-pressure` | at start, then every `scheduler.interval` (default 15m, 1m to 24h) | nothing below the WARNING threshold (`disk.warning`) with `disk.min_free` free; otherwise allowed candidates until `disk.target` and `disk.min_free` |
+
+**Limits per cycle.** What a cycle leaves is for the next one, never lost:
+- `scheduler.max_objects` (default 100, at least 1): the candidates one
+  cycle deletes; the rest are logged (`left_for_next_cycle=N`);
+- `scheduler.max_run_time` (default 30m, at least 1m): after it, the
+  operations not started yet are ABORTED ("the run reached
+  scheduler.max_run_time (30m): left for the next cycle"); a removal under
+  way finishes. The run ends normally (PARTIAL SUCCESS), so no
+  `orca recover` is needed. The audit log records it (`max_run_time`);
+  manual runs have no time limit.
+
+Not implemented: checking that a pulled image is still in its registry
+before the daemon deletes it (the guide's `require_registry_verification`):
+it needs network calls to registries and their credentials. Level 1 deletes
+only SAFE images, and EXTERNAL volumes and running containers are never
+candidates at any level.
 
 Times follow the calendar (a daylight-saving change keeps 03:00). The clock
 is read at least every minute, so a machine that slept past a due time runs

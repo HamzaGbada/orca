@@ -479,7 +479,8 @@ func TestParseScheduler(t *testing.T) {
 		t.Errorf("default %+v", cfg.Scheduler)
 	}
 	cfg, err := Parse([]byte("scheduler:\n  enabled: true\n  mode: weekly\n  at: \"22:30\"\n  day: Friday\n  interval: 1h\n"))
-	want := scheduler.Config{Enabled: true, Level: scheduler.SafeOnly, Mode: scheduler.Weekly, At: scheduler.Clock{Hour: 22, Minute: 30}, Day: time.Friday, Interval: time.Hour}
+	want := scheduler.Config{Enabled: true, Level: scheduler.SafeOnly, Mode: scheduler.Weekly, At: scheduler.Clock{Hour: 22, Minute: 30}, Day: time.Friday, Interval: time.Hour,
+		MaxObjects: 100, MaxRunTime: 30 * time.Minute}
 	if err != nil || cfg.Scheduler != want {
 		t.Errorf("set: %+v %v", cfg.Scheduler, err)
 	}
@@ -492,21 +493,28 @@ func TestParseScheduler(t *testing.T) {
 		}
 	}
 	for in, msg := range map[string]string{
-		"level: 3":         "scheduler.level: 3 (aggressive cleanup) is not available yet: use 0, 1 or 2",
-		"level: 4":         "scheduler.level: 4 (experimental) is not available yet: use 0, 1 or 2",
-		"level: 5":         "scheduler.level: 5 is not a safety level (0, 1 or 2)",
-		"level: -1":        "scheduler.level: -1 is not a safety level (0, 1 or 2)",
-		"mode: hourly":     `scheduler.mode: "hourly" is not daily, weekly or disk-pressure`,
-		`at: "25:00"`:      `scheduler.at: "25:00" is not a time of day (HH:MM, e.g. 03:00)`,
-		"at: 3am":          `scheduler.at: "3am" is not a time of day`,
-		"day: someday":     `scheduler.day: "someday" is not a day of the week (e.g. sunday)`,
-		"interval: 30s":    "scheduler.interval: 30s is not between 1m and 24h",
-		"interval: 2d":     "scheduler.interval: 48h0m0s is not between 1m and 24h",
-		"enabled: perhaps": "cannot unmarshal",
+		"level: 3":          "scheduler.level: 3 (aggressive cleanup) is not available yet: use 0, 1 or 2",
+		"level: 4":          "scheduler.level: 4 (experimental) is not available yet: use 0, 1 or 2",
+		"level: 5":          "scheduler.level: 5 is not a safety level (0, 1 or 2)",
+		"level: -1":         "scheduler.level: -1 is not a safety level (0, 1 or 2)",
+		"mode: hourly":      `scheduler.mode: "hourly" is not daily, weekly, interval or disk-pressure`,
+		"max_objects: 0":    "scheduler.max_objects: 0 must be at least 1",
+		"max_run_time: 59s": "scheduler.max_run_time: 59s must be at least 1m",
+		"max_run_time: x":   "invalid duration",
+		`at: "25:00"`:       `scheduler.at: "25:00" is not a time of day (HH:MM, e.g. 03:00)`,
+		"at: 3am":           `scheduler.at: "3am" is not a time of day`,
+		"day: someday":      `scheduler.day: "someday" is not a day of the week (e.g. sunday)`,
+		"interval: 30s":     "scheduler.interval: 30s is not between 1m and 24h",
+		"interval: 2d":      "scheduler.interval: 48h0m0s is not between 1m and 24h",
+		"enabled: perhaps":  "cannot unmarshal",
 	} {
 		if _, err := Parse([]byte("scheduler:\n  " + in + "\n")); err == nil || !strings.Contains(err.Error(), msg) {
 			t.Errorf("%s: %v, want %q", in, err, msg)
 		}
+	}
+	if cfg, err := Parse([]byte("scheduler:\n  mode: interval\n  interval: 6h\n  max_objects: 1\n  max_run_time: 1m\n")); err != nil ||
+		cfg.Scheduler.Mode != scheduler.Interval || cfg.Scheduler.Interval != 6*time.Hour || cfg.Scheduler.MaxObjects != 1 || cfg.Scheduler.MaxRunTime != time.Minute {
+		t.Errorf("interval, caps: %+v %v", cfg.Scheduler, err)
 	}
 	for _, in := range []string{"interval: 1m", "interval: 24h", "day: saturday", `at: "00:00"`, `at: "23:59"`} {
 		if _, err := Parse([]byte("scheduler:\n  " + in + "\n")); err != nil {
@@ -726,5 +734,18 @@ func TestParseTelemetry(t *testing.T) {
 	}
 	if _, err := Parse([]byte("telemetry: {retention: 23h}\n")); err == nil || err.Error() != "telemetry.retention (23h) must be at least 1d" {
 		t.Errorf("23h: %v", err)
+	}
+}
+
+func TestParseMinFree(t *testing.T) {
+	if cfg, _ := Parse(nil); cfg.Disk.MinFree != 0 || cfg.GC.MinFree != 0 {
+		t.Errorf("default min_free %d %d", cfg.Disk.MinFree, cfg.GC.MinFree)
+	}
+	cfg, err := Parse([]byte("disk:\n  min_free: 10GB\n"))
+	if err != nil || cfg.Disk.MinFree != 10e9 || cfg.GC.MinFree != 10e9 {
+		t.Errorf("min_free: %d %d %v", cfg.Disk.MinFree, cfg.GC.MinFree, err)
+	}
+	if _, err := Parse([]byte("disk:\n  min_free: lots\n")); err == nil || !strings.Contains(err.Error(), `invalid size "lots"`) {
+		t.Errorf("bad min_free: %v", err)
 	}
 }

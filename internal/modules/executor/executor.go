@@ -11,6 +11,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/extensions/journal"
 	"github.com/HamzaGbada/orca/internal/extensions/remover"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
+	"github.com/HamzaGbada/orca/internal/shared/duration"
 )
 
 // Snapshot is a resource's metadata as read right before its removal: the
@@ -85,10 +86,14 @@ type Retry struct {
 	Backoff  time.Duration
 }
 
-// Policy is how runs handle failures.
+// Policy is how runs handle failures, and how long they may take.
 type Policy struct {
 	OnError ErrorPolicy
 	Retry   Retry
+	// MaxRunTime, when positive, is how long a run may go on: after it,
+	// the operations not started yet are ABORTED (scheduler.max_run_time:
+	// orca daemon only). An operation under way finishes.
+	MaxRunTime time.Duration
 }
 
 // DefaultPolicy continues after a failure, and attempts a transient
@@ -114,7 +119,8 @@ type Executor struct {
 	log    journal.Journal
 	logErr error
 	report Report
-	// stopped is why the run stopped after a failure (Abort), "" if not.
+	// stopped is why the run stopped (a failure with Abort, MaxRunTime),
+	// "" if not.
 	stopped string
 	// byResource is the run's operations by candidate ID.
 	byResource map[string]*Operation
@@ -269,6 +275,9 @@ func (e *Executor) Run(ctx context.Context, p gc.Plan) ([]Operation, error) {
 	for _, op := range ops {
 		byID[op.ID] = op
 		e.byResource[op.ResourceID] = op
+		if limit := e.policy.MaxRunTime; e.stopped == "" && limit > 0 && e.now().Sub(started) >= limit {
+			e.stopped = "the run reached scheduler.max_run_time (" + duration.Format(limit) + "): left for the next cycle"
+		}
 		e.run(ctx, op, cands[op.ResourceID], byID)
 		e.writeOperation(op, cands[op.ResourceID])
 		if op.Status == Failed && e.policy.OnError == Abort { // after it, nothing else can fail
