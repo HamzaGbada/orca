@@ -15,14 +15,18 @@ import (
 )
 
 type daemon struct {
-	runs int
-	err  error
+	runs       int
+	err        error
+	metricsErr error
 }
 
 func (d *daemon) Status() control.Status {
 	return control.Status{Version: "test", PID: 7, Mode: "daily"}
 }
 func (d *daemon) Run() error { d.runs++; return d.err }
+func (d *daemon) Metrics(context.Context) ([]byte, error) {
+	return []byte("orca_daemon_cycles_total 3\n"), d.metricsErr
+}
 
 // socket is a short path: a Unix socket's must fit in 108 bytes.
 func socket(t *testing.T) Socket {
@@ -64,11 +68,27 @@ func TestServeAndAsk(t *testing.T) {
 		t.Errorf("failed: %v", err)
 	}
 
+	if text, err := s.Metrics(ctx); err != nil || string(text) != "orca_daemon_cycles_total 3\n" {
+		t.Errorf("metrics: %q %v", text, err)
+	}
+	d.metricsErr = errors.New("docker gone")
+	if _, err := s.Metrics(ctx); err == nil || !strings.Contains(err.Error(), "500 Internal Server Error: docker gone") {
+		t.Errorf("metrics failed: %v", err)
+	}
+
 	// Only these: a wrong method or path is refused.
 	c := http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", string(s))
 	}}}
-	for _, r := range []struct{ method, path string }{{"GET", "/run"}, {"POST", "/status"}, {"GET", "/"}} {
+	d.metricsErr = nil
+	resp, err := c.Get("http://orca/metrics")
+	if err != nil || resp.Header.Get("Content-Type") != "text/plain; version=0.0.4" {
+		t.Errorf("metrics: %v %v", resp, err)
+	}
+	if resp != nil {
+		resp.Body.Close()
+	}
+	for _, r := range []struct{ method, path string }{{"GET", "/run"}, {"POST", "/status"}, {"GET", "/"}, {"POST", "/metrics"}} {
 		req, _ := http.NewRequest(r.method, "http://orca"+r.path, nil)
 		resp, err := c.Do(req)
 		if err != nil || resp.StatusCode < 400 {

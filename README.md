@@ -99,6 +99,7 @@ orca daemon run                         # a cycle now, as a scheduled one; orca 
 curl --unix-socket ~/.local/state/orca/history/daemon.sock http://orca/status   # the same status, for scripts
 orca metrics                            # orca_storage_bytes, orca_reclaimable_bytes{class="safe"}, ...: one "name value" per line
 orca metrics --json | jq .storage_bytes # the same for scripts; orca daemon also rewrites <history dir>/metrics.txt each cycle
+curl --unix-socket ~/.local/state/orca/history/daemon.sock http://orca/metrics  # a running daemon's, with its own (cycles, last success)
 orca report                             # what Docker uses and what could be reclaimed
 orca history                            # storage growth and usage over the last 30 days (telemetry.enabled, recorded by orca daemon)
 orca projects                           # the same per project (com.orca.project or Compose), largest first
@@ -134,10 +135,13 @@ The guide's command names map to these: *scan* is `orca report` (or
 
 Metrics need nothing installed and no server: `orca metrics` computes them
 when run, and a running `orca daemon` keeps them in `metrics.txt` next to
-its audit logs, replaced whole after each cycle. The text is the Prometheus
-exposition format, so a node exporter's textfile collector or any script can
-read the file if you already have such tools; Orca itself never listens on a
-port ([gc-planning.md §13](docs/gc-planning.md#13-metrics)).
+its audit logs, replaced whole after each cycle, and answers `GET /metrics`
+on its control socket. They include storage and reclaimable bytes per
+project, and the daemon's cycles and whether its last one succeeded. The
+text is the Prometheus exposition format, so a node exporter's textfile
+collector or any script can read the file if you already have such tools;
+Orca itself never listens on a TCP port
+([gc-planning.md §13](docs/gc-planning.md#13-metrics)).
 
 ## Configuration
 

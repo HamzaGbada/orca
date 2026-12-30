@@ -1238,3 +1238,72 @@ steps 101 to 105 (committed by the user up to 105; this one not).
 - Step 107 (07 §12) is the Prometheus endpoint, replaced in Sprint 3 by
   `orca metrics` and `metrics.txt` (no server, nothing to install): to
   skip or reword with the user. Then step 108, the Sprint 4 gate.
+
+## Part 17: metrics per project and of the daemon, `GET /metrics` (step 107) (2026-12-31)
+
+Released version at the time: v0.5.0; under `[Unreleased]`, with steps
+101 to 106 (committed by the user up to 105).
+
+### Decisions (asked before implementing)
+
+- **Endpoint**: guide 07 §12 asks for an opt-in `/metrics` HTTP endpoint on
+  localhost for Prometheus. The user had rejected Prometheus in Sprint 3
+  (no server, nothing to install), so the running daemon answers `GET
+  /metrics` on its existing control socket (step 106) instead: no TCP port.
+- **Metrics added**: per-project labels, and the daemon's state. Log
+  growth from telemetry was not chosen.
+
+### What was implemented
+
+- `metrics.Metrics.Projects` (`Project`: name, storage, reclaimable by
+  class) from `accounting.Account` with the configured
+  `project_accounting`: each project, then `(none)`, `(shared)` (not in
+  logical mode), `(unattributed images)` (only when some),
+  `(build cache)`; `Compute` takes the mode. Text:
+  `orca_project_storage_bytes{project}`,
+  `orca_project_reclaimable_bytes{project,class}`, label values escaped.
+- `metrics.Daemon` (cycles, last cycle's end, success), written only when
+  set: `orca_daemon_cycles_total`,
+  `orca_daemon_last_cycle_timestamp_seconds`,
+  `orca_daemon_last_cycle_success` (the last two after a first cycle).
+  cli `daemonOf(status)`: success is no error and no run or a SUCCESS run.
+- `orca daemon`: `metrics.txt` and `GET /metrics` carry its state
+  (`daemonMetrics`); `daemonState.Metrics` looks at Docker anew.
+- `control.Daemon.Metrics`; unixsock `GET /metrics` (200 `text/plain;
+  version=0.0.4`, 500 with the error) and `Socket.Metrics` (the client,
+  for tests and scripts written in Go).
+
+### Found while testing
+
+- On this host, per-project storage adds up to `orca_storage_bytes`
+  exactly (logs unreadable without root); per-project reclaimable is
+  79.1 GB against 101.2 GB in the plan totals: the 22.1 GB difference is
+  exactly `shared_layers_safe_and_review`, layers shared between
+  candidate images, which no one project is given. Documented, not
+  changed.
+
+### Tests
+
+- `TestCompute` (projects through a real analysis), `TestProjects`
+  (shared-pool and logical, escaping, no daemon lines),
+  `TestDaemonMetrics`, `TestDaemonOf` (each outcome, an error, before a
+  cycle), `TestServeAndAsk` (`GET /metrics`, its content type and
+  failure, `POST /metrics` refused), `TestDaemonControl` (`GET /metrics`
+  and `metrics.txt` with the daemon's metrics after an asked cycle).
+- Integration: `TestDaemonSocketOnRealDocker` also asks for `GET /metrics`.
+- Smoke test, read-only: `orca metrics` and `--json` on the host.
+- Mutations: 26, all caught after closing three gaps (an error, a run
+  missing, the start time instead of the end) with `TestDaemonOf`, and
+  redoing two that only broke the build; one deliberately equivalent.
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite; no `orca-it-*`
+  resource and no new dangling volume left.
+
+### Docs
+
+- `docs/gc-planning.md` §12 (`GET /metrics`) and §13 (the metrics, what
+  the per-project figures leave out), README, CHANGELOG (Added).
+
+### Next
+
+- Step 108: the Sprint 4 gate (`09-implementation-order.md`).

@@ -84,4 +84,12 @@ func TestDaemonSocketOnRealDocker(t *testing.T) {
 		!strings.Contains(out.String(), "Cycles:      1 since start\n") || !strings.Contains(out.String(), ", asked: daily (took ") {
 		t.Errorf("daemon status: exit %d\n%s%s", code, out.String(), errOut.String())
 	}
+	// Its metrics, from a new look at the real Docker.
+	text, err := sock.Metrics(ctx)
+	for _, want := range []string{"\norca_storage_bytes ", "\norca_project_storage_bytes{project=\"(build cache)\"} ",
+		"\norca_daemon_cycles_total 1\n", "\norca_daemon_last_cycle_success 1\n"} {
+		if err != nil || !strings.Contains(string(text), want) {
+			t.Errorf("metrics: %v, missing %q in\n%s", err, want, text)
+		}
+	}
 }

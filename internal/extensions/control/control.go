@@ -24,6 +24,9 @@ type Daemon interface {
 	// Run starts a cycle now, as a scheduled one would run; ErrBusy while
 	// one runs.
 	Run() error
+	// Metrics are orca metrics' text from a new look at Docker, with the
+	// daemon's own.
+	Metrics(ctx context.Context) ([]byte, error)
 }
 
 // Client asks a running daemon.

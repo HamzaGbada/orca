@@ -39,7 +39,13 @@ func daemonCmd(*flag.FlagSet) func(context.Context, *env) error {
 		log := slog.New(h)
 		// The control socket first: another daemon answering on it (the same
 		// history directory) ends this one before it touches anything.
-		st := &daemonState{status: control.Status{Version: Version, PID: os.Getpid(), StartedAt: time.Now(),
+		st := &daemonState{metrics: func(ctx context.Context, st control.Status) ([]byte, error) {
+			a, err := e.svc.GC.Analyze(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return daemonMetrics(e, a, st)
+		}, status: control.Status{Version: Version, PID: os.Getpid(), StartedAt: time.Now(),
 			Schedule: scheduleText(c, e.svc.Disk), Mode: string(c.Mode), SafetyLevel: int(c.Level),
 			MaxObjects: c.MaxObjects, MaxRunTime: duration.Format(c.MaxRunTime), Socket: e.svc.ControlSocket,
 			MetricsFile: e.svc.MetricsFile, UsageFile: e.svc.UsageFile, Telemetry: e.svc.Telemetry.Enabled}}
@@ -144,7 +150,7 @@ func daemonCmd(*flag.FlagSet) func(context.Context, *env) error {
 				last = a
 			}
 			if last != nil {
-				writeMetricsFile(e, log, last)
+				writeMetricsFile(e, log, last, st.Status())
 				w.Prune(present(last.Inventory()))
 				if rec != nil {
 					record(e, log, rec, last.Inventory())
@@ -242,9 +248,10 @@ func record(e *env, log *slog.Logger, rec *telemetry.Recorder, inv inventory.Inv
 // daemonState is what orca daemon status shows: control.Daemon on the
 // control socket.
 type daemonState struct {
-	mu     sync.Mutex
-	status control.Status
-	run    func() error // nil until the daemon is ready
+	mu      sync.Mutex
+	status  control.Status
+	run     func() error // nil until the daemon is ready
+	metrics func(context.Context, control.Status) ([]byte, error)
 }
 
 func (d *daemonState) Status() control.Status {
@@ -261,6 +268,10 @@ func (d *daemonState) Run() error {
 		return errors.New("orca daemon is starting: try again")
 	}
 	return run()
+}
+
+func (d *daemonState) Metrics(ctx context.Context) ([]byte, error) {
+	return d.metrics(ctx, d.Status())
 }
 
 // ready lets Run start cycles through run.

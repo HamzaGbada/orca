@@ -110,6 +110,15 @@ func TestDaemonControl(t *testing.T) {
 			!strings.Contains(out, "Last cycle:  ") || !strings.Contains(out, ", asked: daily (took ") || !strings.Contains(out, want) {
 			t.Errorf("status after:\n%s", out)
 		}
+		// Its metrics: a new look at Docker, with the daemon's own.
+		text, err := sock.Metrics(ctx)
+		for _, want := range []string{"\norca_daemon_cycles_total 1\n", "\norca_daemon_last_cycle_success 1\n",
+			fmt.Sprintf("\norca_daemon_last_cycle_timestamp_seconds %d\n", st.Last.EndedAt.Unix()), "\norca_reclaimable_bytes{class=\"safe\"} 0\n",
+			"\norca_project_storage_bytes{project=\"(build cache)\"} 0\n"} {
+			if err != nil || !strings.Contains(string(text), want) {
+				t.Errorf("metrics: %v, missing %q in\n%s", err, want, text)
+			}
+		}
 		code, out, _ = runCLI(t, client(sock, nil), "daemon", "status", "--json")
 		var js control.Status
 		if err := json.Unmarshal([]byte(out), &js); code != exitOK || err != nil || js.Last == nil || js.Last.Trigger != "asked: daily" || js.Mode != "daily" {
@@ -121,6 +130,11 @@ func TestDaemonControl(t *testing.T) {
 	if code != exitOK || !strings.Contains(errOut, `msg="cycle asked for (orca daemon run)"`) || !strings.Contains(errOut, "socket="+string(sock)) ||
 		!strings.Contains(errOut, `msg="gc run finished" trigger="asked: daily" outcome=SUCCESS`) {
 		t.Errorf("daemon: exit %d\n%s", code, errOut)
+	}
+	// The metrics file after the cycle has the daemon's metrics too.
+	if n := len(written); n != 1 || !strings.Contains(written[0], "\norca_daemon_cycles_total 1\n") ||
+		!strings.Contains(written[0], "\norca_daemon_last_cycle_success 1\n") {
+		t.Errorf("metrics file (%d writes):\n%s", n, written)
 	}
 	if code, _, errOut := runCLI(t, client(sock, nil), "daemon", "status"); code != exitError ||
 		errOut != "orca: no orca daemon is running (no socket answers at "+string(sock)+")\n" {
@@ -297,5 +311,30 @@ func TestDaemonWaitsForAnAskedCycle(t *testing.T) {
 	code, _, errOut := runCLI(t, gated(t, sock, gate, &arrivals), "daemon")
 	if code != exitOK || !strings.Contains(errOut, `msg="gc run finished" trigger="asked: daily" outcome=SUCCESS`) {
 		t.Errorf("exit %d\n%s", code, errOut)
+	}
+}
+
+func TestDaemonOf(t *testing.T) {
+	started, ended := time.Unix(100, 0), time.Unix(160, 0)
+	if d := daemonOf(control.Status{}); d.Cycles != 0 || d.LastCycle != nil || d.LastSuccess {
+		t.Errorf("before a cycle: %+v", d)
+	}
+	for _, c := range []struct {
+		last control.Cycle
+		ok   bool
+	}{
+		{control.Cycle{Result: "nothing to delete"}, true}, // no run
+		{control.Cycle{Outcome: executor.Success}, true},
+		{control.Cycle{Outcome: executor.PartialSuccess}, false},
+		{control.Cycle{Outcome: executor.Failure}, false},
+		{control.Cycle{Outcome: executor.Unfinished}, false},
+		{control.Cycle{Error: "planning failed"}, false}, // no run
+		{control.Cycle{Outcome: executor.Success, Error: "metrics"}, false},
+	} {
+		c.last.StartedAt, c.last.EndedAt = started, ended
+		d := daemonOf(control.Status{Cycles: 3, Last: &c.last})
+		if d.Cycles != 3 || d.LastCycle == nil || !d.LastCycle.Equal(ended) || d.LastSuccess != c.ok {
+			t.Errorf("%+v: %+v", c.last, d)
+		}
 	}
 }

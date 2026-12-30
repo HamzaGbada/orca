@@ -85,6 +85,18 @@ change CLI output and JSON fields.
   regularly (3 uses or more, every `E` ≤ `gc.heat.cold`) at least WARM
   until `2E` after its last use (`used every ~7 days (4 uses recorded),
   next use due`). Both can only delay a deletion.
+- **Metrics per project and of the daemon**: `orca metrics` (and
+  `metrics.txt`) add `orca_project_storage_bytes{project}` and
+  `orca_project_reclaimable_bytes{project,class}`, counted as
+  `orca projects` does (`(none)`, `(shared)`, `(unattributed images)` and
+  `(build cache)` for the rest); `--json` adds `projects`. `orca daemon`'s
+  metrics add `orca_daemon_cycles_total`,
+  `orca_daemon_last_cycle_timestamp_seconds` and
+  `orca_daemon_last_cycle_success`.
+- **`GET /metrics` on the control socket**: a running `orca daemon` answers
+  with its metrics from a new look at Docker
+  (`curl --unix-socket <history dir>/daemon.sock http://orca/metrics`).
+  Still no TCP port.
 - **`orca daemon` control socket**: while it runs, the daemon answers on
   `daemon.sock` in the history directory (0600, Unix domain socket, HTTP
   with JSON, no TCP port; logged as `socket`). **`orca daemon status`**

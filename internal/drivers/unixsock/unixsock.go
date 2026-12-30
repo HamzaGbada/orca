@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -57,6 +58,15 @@ func (s Socket) Serve(d control.Daemon) (stop func() error, err error) {
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, http.StatusOK, d.Status())
 	})
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		text, err := d.Metrics(r.Context())
+		if err != nil {
+			reply(w, http.StatusInternalServerError, failure{err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4") // the Prometheus text format
+		_, _ = w.Write(text)
+	})
 	mux.HandleFunc("POST /run", func(w http.ResponseWriter, _ *http.Request) {
 		switch err := d.Run(); {
 		case errors.Is(err, control.ErrBusy):
@@ -94,6 +104,13 @@ func (s Socket) Run(ctx context.Context) error {
 	return s.ask(ctx, http.MethodPost, "/run", http.StatusAccepted, nil)
 }
 
+// Metrics asks the daemon for its metrics' text.
+func (s Socket) Metrics(ctx context.Context) ([]byte, error) {
+	var text []byte
+	err := s.ask(ctx, http.MethodGet, "/metrics", http.StatusOK, &text)
+	return text, err
+}
+
 func (s Socket) ask(ctx context.Context, method, path string, want int, out any) error {
 	c := http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -114,8 +131,12 @@ func (s Socket) ask(ctx context.Context, method, path string, want int, out any)
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case want:
-		if out == nil {
+		switch o := out.(type) {
+		case nil:
 			return nil
+		case *[]byte:
+			*o, err = io.ReadAll(resp.Body)
+			return err
 		}
 		return json.NewDecoder(resp.Body).Decode(out)
 	case http.StatusConflict:

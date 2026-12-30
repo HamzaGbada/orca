@@ -674,6 +674,7 @@ JSON (guide 01 §5.3):
 |---|---|
 | `GET /status` | 200: version, pid, start time, schedule, mode, safety level, limits, the next due time, whether a cycle runs (since when), cycles since start, the last cycle (trigger, start and end, result, error, outcome and counts, recovered, audit log), socket, metrics and usage files, telemetry |
 | `POST /run` | 202 `{"started":true}`: a cycle starts now; 409 while one runs |
+| `GET /metrics` | 200, `text/plain; version=0.0.4`: the metrics (§13) from a new look at Docker, with the daemon's own; 500 if Docker can't be looked at |
 
 `orca daemon status` (`--json`: the same object) and `orca daemon run` ask
 it, with the same configuration as the daemon (the history directory);
@@ -755,8 +756,13 @@ going on counts as unfinished). Nothing to install, no server, no port:
 the text is one `name value` line per metric, after a `# HELP` and a
 `# TYPE` line, i.e. the Prometheus text format, which people read as is and
 tools that know it parse. `--json` gives the same as one object.
-`orca daemon` writes the same text to `<history dir>/metrics.txt` after each
-cycle (§12), atomically (a temporary file renamed over it).
+`orca daemon` writes the same text, with its own metrics, to
+`<history dir>/metrics.txt` after each cycle (§12), atomically (a
+temporary file renamed over it). While it runs, it also answers `GET
+/metrics` on its control socket (§12) with a new look at Docker:
+`curl --unix-socket <history dir>/daemon.sock http://orca/metrics`. This is
+for a local scraper or script; no TCP port is opened (guide 07 §12's
+network endpoint was left out: Orca stays one binary with no server).
 
 | Metric | Type | What |
 |---|---|---|
@@ -768,8 +774,20 @@ cycle (§12), atomically (a temporary file renamed over it).
 | `orca_gc_runs_total{outcome="success"\|"partial_success"\|"failed"\|"unfinished"}` | counter | deleting runs, by outcome (a recovered run counts with the outcome `orca recover` gave it) |
 | `orca_gc_reclaimed_bytes` | counter | what the runs freed, as measured |
 | `orca_gc_failed_operations` | counter | failed removals |
+| `orca_project_storage_bytes{project}` | gauge | what each project holds, logs included, counted as `orca projects` does (`project_accounting`, `docs/labels.md`); then `(none)` (no project), `(shared)` (held by several; not in `logical` mode, which splits it), `(unattributed images)` (layers of unknown size; only when there are some) and `(build cache)`: together, everything measured |
+| `orca_project_reclaimable_bytes{project,class}` | gauge | what the plan could reclaim of each, SAFE and REVIEW |
+| `orca_daemon_cycles_total` | counter | only from `orca daemon`: cycles finished since it started |
+| `orca_daemon_last_cycle_timestamp_seconds` | gauge | only from `orca daemon`, after a cycle: when the last ended (Unix time) |
+| `orca_daemon_last_cycle_success` | gauge | only from `orca daemon`, after a cycle: 1 if it ended without error and its run, if any, was SUCCESS; else 0 |
 
 The counters come from the audit logs, so deleting old logs lowers them.
+The per-project reclaimable bytes add up to `orca_reclaimable_bytes` less
+the layers several candidate images share (the plan's
+`shared_layers_safe` / `shared_layers_safe_and_review`): those are freed
+only when all those images go, so no one project is given them. Project
+names are escaped as the text format requires (`\`, `"`, newline).
+`orca_daemon_last_cycle_timestamp_seconds` with
+`orca_daemon_last_cycle_success` tells whether a daemon still cleans.
 Implementation: `internal/modules/metrics`, `executor.ReadHistory`, command in
 `internal/controller/cli/metrics.go`.
 
