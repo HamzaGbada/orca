@@ -4,15 +4,19 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/docker/go-units"
 
+	"github.com/HamzaGbada/orca/internal/extensions/control"
 	"github.com/HamzaGbada/orca/internal/modules/executor"
 	"github.com/HamzaGbada/orca/internal/modules/gc"
 	"github.com/HamzaGbada/orca/internal/modules/inventory"
+	"github.com/HamzaGbada/orca/internal/modules/pressure"
 	"github.com/HamzaGbada/orca/internal/modules/scheduler"
 	"github.com/HamzaGbada/orca/internal/modules/telemetry"
 	usagerec "github.com/HamzaGbada/orca/internal/modules/usage"
@@ -33,6 +37,25 @@ func daemonCmd(*flag.FlagSet) func(context.Context, *env) error {
 			h = slog.NewJSONHandler(e.stderr, nil)
 		}
 		log := slog.New(h)
+		// The control socket first: another daemon answering on it (the same
+		// history directory) ends this one before it touches anything.
+		st := &daemonState{status: control.Status{Version: Version, PID: os.Getpid(), StartedAt: time.Now(),
+			Schedule: scheduleText(c, e.svc.Disk), Mode: string(c.Mode), SafetyLevel: int(c.Level),
+			MaxObjects: c.MaxObjects, MaxRunTime: duration.Format(c.MaxRunTime), Socket: e.svc.ControlSocket,
+			MetricsFile: e.svc.MetricsFile, UsageFile: e.svc.UsageFile, Telemetry: e.svc.Telemetry.Enabled}}
+		var asking sync.WaitGroup // a cycle asked for, waited for at stop
+		defer asking.Wait()
+		if e.svc.ServeControl != nil {
+			stop, err := e.svc.ServeControl(st)
+			switch {
+			case errors.Is(err, control.ErrRunning):
+				return err
+			case err != nil:
+				log.Warn("control socket not available: orca daemon status and run won't reach this daemon", "error", err)
+			default:
+				defer stop()
+			}
+		}
 		// The usage watcher records image and volume uses from the event
 		// stream, saved every minute and before each cycle (which reads
 		// them); in disk-pressure mode, events that may take disk space
@@ -98,9 +121,17 @@ func daemonCmd(*flag.FlagSet) func(context.Context, *env) error {
 				return e.svc.NewExecutor(ctx, o)
 			},
 		}
-		run := func(ctx context.Context) error {
+		// One cycle at a time, scheduled or asked for.
+		var cycling sync.Mutex
+		run := func(ctx context.Context, cycle scheduler.Cycle) error {
 			save()
 			last, ran = nil, false
+			started := time.Now()
+			st.set(func(s *control.Status) { s.Running = &started })
+			cycle.Done = func(r scheduler.Result) {
+				ended := time.Now()
+				st.set(func(s *control.Status) { s.Running, s.Last = nil, finished(r, started, ended); s.Cycles++ })
+			}
 			if err := cycle.Run(ctx); err != nil {
 				return err
 			}
@@ -121,6 +152,26 @@ func daemonCmd(*flag.FlagSet) func(context.Context, *env) error {
 			}
 			return nil
 		}
+		scheduled := func(ctx context.Context) error {
+			cycling.Lock()
+			defer cycling.Unlock()
+			return run(ctx, cycle)
+		}
+		st.ready(func() error {
+			if !cycling.TryLock() {
+				return control.ErrBusy
+			}
+			asked := cycle
+			asked.Asked = true
+			asking.Go(func() {
+				defer cycling.Unlock()
+				log.Info("cycle asked for (orca daemon run)")
+				if err := run(ctx, asked); err != nil {
+					log.Error("asked cycle stopped", "error", err)
+				}
+			})
+			return nil
+		})
 		attrs := []any{"mode", c.Mode, "safety_level", c.Level, "config", e.svc.ConfigSource}
 		switch c.Mode {
 		case scheduler.Daily:
@@ -136,13 +187,18 @@ func daemonCmd(*flag.FlagSet) func(context.Context, *env) error {
 			}
 		}
 		attrs = append(attrs, "max_objects", c.MaxObjects, "max_run_time", duration.Format(c.MaxRunTime))
-		attrs = append(attrs, "metrics_file", e.svc.MetricsFile, "usage_file", e.svc.UsageFile, "telemetry", e.svc.Telemetry.Enabled)
+		attrs = append(attrs, "metrics_file", e.svc.MetricsFile, "usage_file", e.svc.UsageFile, "telemetry", e.svc.Telemetry.Enabled,
+			"socket", e.svc.ControlSocket)
 		log.Info("orca daemon started", attrs...)
-		next := func(at time.Time) { log.Info("next gc", "at", at.Format(time.RFC3339)) }
-		if c.Mode == scheduler.DiskPressure {
-			next = func(at time.Time) { log.Debug("next disk check", "at", at.Format(time.RFC3339)) }
+		next := func(at time.Time) {
+			st.set(func(s *control.Status) { s.Next = &at })
+			if c.Mode == scheduler.DiskPressure {
+				log.Debug("next disk check", "at", at.Format(time.RFC3339))
+				return
+			}
+			log.Info("next gc", "at", at.Format(time.RFC3339))
 		}
-		if err := schedule(ctx, c, time.Now, scheduler.Sleep, wake, run, next); err != nil {
+		if err := schedule(ctx, c, time.Now, scheduler.Sleep, wake, scheduled, next); err != nil {
 			return err
 		}
 		log.Info("orca daemon stopped")
@@ -181,4 +237,63 @@ func record(e *env, log *slog.Logger, rec *telemetry.Recorder, inv inventory.Inv
 	for _, name := range removed {
 		log.Info("old telemetry removed", "file", name)
 	}
+}
+
+// daemonState is what orca daemon status shows: control.Daemon on the
+// control socket.
+type daemonState struct {
+	mu     sync.Mutex
+	status control.Status
+	run    func() error // nil until the daemon is ready
+}
+
+func (d *daemonState) Status() control.Status {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.status // its pointers are replaced, never written through
+}
+
+func (d *daemonState) Run() error {
+	d.mu.Lock()
+	run := d.run
+	d.mu.Unlock()
+	if run == nil {
+		return errors.New("orca daemon is starting: try again")
+	}
+	return run()
+}
+
+// ready lets Run start cycles through run.
+func (d *daemonState) ready(run func() error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.run = run
+}
+
+func (d *daemonState) set(f func(*control.Status)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	f(&d.status)
+}
+
+// finished is a cycle's result for orca daemon status.
+func finished(r scheduler.Result, started, ended time.Time) *control.Cycle {
+	c := &control.Cycle{Trigger: r.Trigger, StartedAt: started, EndedAt: ended, Result: r.Message, Error: r.Error, AuditLog: r.AuditLog}
+	if rep := r.Report; rep != nil {
+		c.Outcome, c.Completed, c.Failed, c.Skipped, c.Aborted, c.Recovered = rep.Outcome, rep.Completed, rep.Failed, rep.Skipped, rep.Aborted, rep.Recovered
+	}
+	return c
+}
+
+// scheduleText says when GC runs.
+func scheduleText(c scheduler.Config, disk pressure.Thresholds) string {
+	switch c.Mode {
+	case scheduler.Weekly:
+		return fmt.Sprintf("weekly, %s at %s", c.Day, c.At)
+	case scheduler.Interval:
+		return "every " + duration.Format(c.Interval)
+	case scheduler.DiskPressure:
+		return fmt.Sprintf("disk checked every %s, GC at WARNING (%g%%) or above", duration.Format(c.Interval), disk.Warning)
+	}
+	return "daily at " + c.At.String()
 }

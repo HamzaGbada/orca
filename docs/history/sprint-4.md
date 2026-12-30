@@ -1149,3 +1149,92 @@ Step 105 adds what guide 07 §11 / §11.1 still asked for.
 - Step 106 (07 §11): the daemon's local control surface on a Unix domain
   socket (`01-developer-guide.md` §5.3): the protocol is an open decision,
   to confirm before implementing.
+
+## Part 16: `orca daemon` control socket (step 106) (2026-12-30)
+
+Released version at the time: v0.5.0; under `[Unreleased]`, alongside
+steps 101 to 105 (committed by the user up to 105; this one not).
+
+### Decisions (asked before implementing; guide 01 §5.3 left it open)
+
+- **Protocol**: HTTP with JSON on a Unix domain socket (Go's net/http, no
+  new dependency, no TCP port; `curl --unix-socket` works). Not raw JSON
+  lines, not files and signals.
+- **Operations**: `status` and `run now` only (no pause/resume, no
+  config reload).
+- **Socket**: always on while the daemon runs, `daemon.sock` in the
+  history directory, so a client with the same configuration finds it as
+  root or as a user.
+
+### What was implemented
+
+- `internal/extensions/control` (new): `Status`, `Cycle` (the JSON),
+  `Daemon` (`Status`, `Run`), `Client`, `ErrBusy`, `ErrNotRunning`,
+  `ErrRunning`.
+- `internal/drivers/unixsock` (new): `Socket.Serve(d)` (refuses a socket
+  a daemon answers on, replaces a stale one, makes its 0700 directory and
+  the 0600 socket; `GET /status`, `POST /run` 202/409; stop closes it and
+  removes the socket) and `Socket` as the client (`ErrNotRunning` when no
+  socket answers, `ErrBusy` on 409). Only drivers may open connections
+  (`TestOnlyDriversReachOut`); its three file calls are reviewed
+  exceptions in `TestNoFilesystemMutation`.
+- scheduler: `Cycle.Asked` (trigger `asked: …`), `Cycle.Done(Result)`
+  (`Trigger`, `Message`, `Error`, `Report`, `AuditLog`): `Run` reports
+  what each path did; its logs are unchanged.
+- `orca daemon`: serves its `daemonState` first (another daemon: refused
+  before the watcher starts; another failure: a warning), one cycle at a
+  time (a mutex: an asked cycle is refused while one runs, a scheduled one
+  waits), the status kept up to date (next due, running since, cycles,
+  last cycle), the asked cycle waited for at stop; `socket` logged at
+  start.
+- `orca daemon status` (`--json`) and `orca daemon run`: two-word commands
+  with `noDocker` (`Options.NoDocker`: bootstrap reads the configuration
+  and returns only the socket client, no Docker connection).
+- bootstrap: `ServeControl`, `Control`, `ControlSocket`.
+- `orca help`: the command column widened to 13 for `daemon status`.
+
+### Found while testing
+
+- A due time already passed (a cycle at that time running) showed as
+  "in under a minute": it now says "due now".
+- The "Next GC:" line was a column off.
+
+### Tests
+
+- `TestServeAndAsk` (modes, status, run, busy, failure, wrong method or
+  path, a second daemon, stop removes the socket),
+  `TestServeReplacesAStaleSocket`, `TestServeFails` (no directory,
+  something in the way, a path too long), `TestCycleResult` (every path,
+  asked triggers), `TestDaemonControl` (end to end on a socket: status,
+  run, busy, the asked cycle's result, `--json`, `NoDocker`, gone after
+  stop), `TestDaemonSocketErrors`, `TestDaemonCyclesOneAtATime`,
+  `TestDaemonWaitsForAnAskedCycle`, `TestDaemonStateStarting`,
+  `TestWriteDaemonStatus`, `TestScheduleText`.
+- Integration: `TestDaemonSocketOnRealDocker`: a real `orca daemon` at
+  safety level 0 (deletes nothing) on the local Docker, in a temporary
+  state directory: status, socket 0600, a second daemon refused,
+  `orca daemon run` then `orca daemon status`; the socket gone at stop.
+- Smoke test, read-only: `orca daemon status` / `run` with no daemon
+  ("no orca daemon is running (no socket answers at …)"), also with an
+  unreachable `DOCKER_HOST` (no Docker connection); `orca help`. No
+  daemon was run by hand.
+- Mutations: 29, all caught after closing three gaps (a remove error
+  ignored, a scheduled cycle running beside an asked one, the asked cycle
+  not waited for at stop) and redoing two that only broke the build; a
+  fourth survivor showed code with no effect (waiting for the server
+  goroutine at stop), removed.
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite; no `orca-it-*`
+  resource and no new dangling volume left.
+
+### Docs
+
+- `docs/gc-planning.md` §12 (control socket), README (commands, examples),
+  `configs/systemd/orca-daemon.service` (status), CHANGELOG (Added,
+  Changed).
+
+### Next
+
+- Step 107 (07 §12) is the Prometheus endpoint, replaced in Sprint 3 by
+  `orca metrics` and `metrics.txt` (no server, nothing to install): to
+  skip or reword with the user. Then step 108, the Sprint 4 gate.

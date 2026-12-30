@@ -272,3 +272,69 @@ func TestCycleMaxObjects(t *testing.T) {
 		t.Errorf("missing %q in\n%s", want, h.log.String())
 	}
 }
+
+// Done is told what each cycle did; an asked cycle says so in its trigger.
+func TestCycleResult(t *testing.T) {
+	run := func(mode Mode, asked bool, level Level, p gc.Plan, planErr, execErr error, x *fakeExecutor) (Result, error, []executor.Origin) {
+		h := newHarness()
+		h.level = level
+		if x != nil {
+			h.x = x
+		}
+		c := h.cycle(mode, p, planErr, execErr)
+		c.Asked = asked
+		var got []Result
+		c.Done = func(r Result) { got = append(got, r) }
+		err := c.Run(context.Background())
+		if len(got) != 1 {
+			t.Fatalf("Done called %d times", len(got))
+		}
+		return got[0], err, h.origins
+	}
+	r, _, origins := run(Daily, true, SafeOnly, plan(nil, gc.Safe), nil, nil, nil)
+	if r.Trigger != "asked: daily" || r.Message != "gc run finished" || r.Report == nil || r.Report.Completed != 1 ||
+		r.AuditLog != "/history/gc-run-1.jsonl" || r.Error != "" || origins[0].Trigger != "asked: daily" {
+		t.Errorf("asked daily: %+v %+v", r, origins)
+	}
+	if r, _, _ := run(Weekly, false, SafeOnly, plan(nil, gc.Safe), nil, nil, nil); r.Trigger != "weekly" {
+		t.Errorf("scheduled: %+v", r)
+	}
+	if r, _, origins := run(DiskPressure, true, SafeOnly, plan(pct(87), gc.Safe), nil, nil, nil); r.Trigger != "asked: disk-pressure CRITICAL 87.0%" || origins[0].Trigger != r.Trigger {
+		t.Errorf("asked disk-pressure: %+v", r)
+	}
+	stopped := &fakeExecutor{ops: []executor.Operation{{Status: executor.Completed}}, err: errors.New("audit log full"),
+		report: executor.Report{Outcome: executor.PartialSuccess, Completed: 1}}
+	refused := &fakeExecutor{err: errors.New("another orca run is deleting")}
+	for name, tt := range map[string]struct {
+		mode    Mode
+		level   Level
+		p       gc.Plan
+		planErr error
+		execErr error
+		x       *fakeExecutor
+		message string
+		error   string
+	}{
+		"below warning": {mode: DiskPressure, p: plan(pct(50), gc.Safe), message: "disk below the warning threshold (50.0% used); nothing to do"},
+		"no disk":       {mode: DiskPressure, p: plan(nil, gc.Safe), message: "stopped", error: ErrNoDisk.Error()},
+		"nothing":       {mode: Daily, p: plan(nil), message: "nothing to delete"},
+		"level 0":       {mode: Daily, level: AnalysisOnly, p: plan(nil, gc.Safe), message: "analysis only (safety level 0): nothing deleted; would delete 1 (300B)"},
+		"not allowed":   {mode: Daily, p: plan(nil, gc.Review), message: "refusing to run: the deletion set holds a candidate the safety level does not allow; nothing deleted"},
+		"plan fails":    {mode: Daily, planErr: errors.New("docker unreachable"), message: "planning failed; nothing deleted", error: "docker unreachable"},
+		"no executor":   {mode: Daily, p: plan(nil, gc.Safe), execErr: errors.New("info failed"), message: "cannot start the run; nothing deleted", error: "info failed"},
+		"refused":       {mode: Daily, p: plan(nil, gc.Safe), x: refused, message: "gc run refused; nothing deleted", error: "another orca run is deleting"},
+		"stopped":       {mode: Daily, p: plan(nil, gc.Safe), x: stopped, message: "gc run stopped", error: "audit log full"},
+	} {
+		level := tt.level
+		if level == 0 && name != "level 0" {
+			level = SafeOnly
+		}
+		r, err, _ := run(tt.mode, false, level, tt.p, tt.planErr, tt.execErr, tt.x)
+		if r.Message != tt.message || r.Error != tt.error || (name == "no disk") != (err != nil) || r.Trigger == "" {
+			t.Errorf("%s: %+v %v", name, r, err)
+		}
+		if (name == "stopped") != (r.Report != nil) {
+			t.Errorf("%s: report %+v", name, r.Report)
+		}
+	}
+}

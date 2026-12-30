@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HamzaGbada/orca/internal/extensions/control"
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
 	"github.com/HamzaGbada/orca/internal/modules/accounting"
 	"github.com/HamzaGbada/orca/internal/modules/discovery"
@@ -76,6 +77,11 @@ type Services struct {
 	// it is kept (nil: none).
 	Telemetry      telemetry.Settings
 	TelemetryStore telemetry.Store
+	// ServeControl answers on orca daemon's control socket, ControlSocket,
+	// until stopped; Control asks the daemon answering there.
+	ServeControl  func(d control.Daemon) (stop func() error, err error)
+	Control       control.Client
+	ControlSocket string
 	// Scheduler is when orca daemon runs GC; Disk, the pressure thresholds.
 	Scheduler scheduler.Config
 	Disk      pressure.Thresholds
@@ -113,6 +119,9 @@ type Options struct {
 	ConfigPath string // empty for the default location
 	// Overrides are --set key=value configuration settings, in order.
 	Overrides []string
+	// NoDocker connects to no Docker daemon: only what needs none is set
+	// (Control, ControlSocket, Close).
+	NoDocker bool
 }
 
 // stringList is a repeatable string flag.
@@ -136,6 +145,9 @@ type command struct {
 	optional bool
 	// offline commands do not connect to Docker (e.g. comparing plan files).
 	offline bool
+	// noDocker commands read the configuration, but connect to no Docker
+	// daemon (orca daemon status).
+	noDocker bool
 }
 
 type env struct {
@@ -173,6 +185,8 @@ var commands = []command{
 	{name: "gc", summary: "Garbage collection: --dry-run, --plan, --execute <plan> or --interactive", flags: gcCmd},
 	{name: "explain", summary: "Explain why a resource is or is not a GC candidate", flags: explainCmd, args: []string{"<resource>"}},
 	{name: "daemon", summary: "Run GC on a schedule (scheduler: in the config): what scheduler.level allows, no confirmation", flags: daemonCmd},
+	{name: "daemon status", summary: "Show the running orca daemon's state: schedule, next GC, last cycle", flags: daemonStatusCmd, noDocker: true},
+	{name: "daemon run", summary: "Ask the running orca daemon for a cycle now, as a scheduled one (its safety level and limits)", flags: daemonRunCmd, noDocker: true},
 	{name: "metrics", summary: "Print the orca_* metrics: storage, reclaimable, candidates, protected, GC runs (text, or --json)", flags: metricsCmd},
 	{name: "recover", summary: "Reconcile a GC run that did not finish (a crash) with Docker; deletes nothing", flags: recoverCmd},
 }
@@ -253,7 +267,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 	e := &env{in: bufio.NewReader(stdin), terminal: isTerminal(stdin), stdout: stdout, stderr: stderr, json: *asJSON, args: positional}
 	if !cmd.offline {
-		svc, err := connect(ctx, Options{Host: *host, Timeout: *timeout, ConfigPath: *configPath, Overrides: overrides})
+		svc, err := connect(ctx, Options{Host: *host, Timeout: *timeout, ConfigPath: *configPath, Overrides: overrides, NoDocker: cmd.noDocker})
 		if err != nil {
 			return fail(ctx, stderr, err)
 		}
@@ -301,9 +315,9 @@ func usage(w io.Writer) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Commands:")
 	for _, c := range commands {
-		fmt.Fprintf(w, "  %-11s %s\n", c.name, c.summary)
+		fmt.Fprintf(w, "  %-13s %s\n", c.name, c.summary)
 	}
-	fmt.Fprintf(w, "  %-11s %s\n", "version", "Print the Orca version")
+	fmt.Fprintf(w, "  %-13s %s\n", "version", "Print the Orca version")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Common flags: --host <address>, --timeout <duration>, --config <file>, --set <key=value>, --json")
 	fmt.Fprintln(w, "Run 'orca <command> -h' for command flags.")

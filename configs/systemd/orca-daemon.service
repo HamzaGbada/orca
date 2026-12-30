@@ -3,6 +3,7 @@
 #   sudo install -m 0644 configs/systemd/orca-daemon.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now orca-daemon
 #   journalctl -u orca-daemon -f
+#   sudo orca daemon status --config /etc/orca/config.yaml    (or: daemon run)
 # Run as root, its audit logs go to /var/lib/orca/history: manual
 # orca gc runs share them (and its one-run-at-a-time lock) only when run as
 # root too, or with the same history.dir.

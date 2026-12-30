@@ -85,6 +85,17 @@ change CLI output and JSON fields.
   regularly (3 uses or more, every `E` ≤ `gc.heat.cold`) at least WARM
   until `2E` after its last use (`used every ~7 days (4 uses recorded),
   next use due`). Both can only delay a deletion.
+- **`orca daemon` control socket**: while it runs, the daemon answers on
+  `daemon.sock` in the history directory (0600, Unix domain socket, HTTP
+  with JSON, no TCP port; logged as `socket`). **`orca daemon status`**
+  (`--json`) shows its schedule, mode, safety level, limits, next due time,
+  a cycle running, cycles since start and the last cycle's trigger, result,
+  outcome, counts, recovered space and audit log. **`orca daemon run`**
+  starts a cycle now, exactly as a scheduled one, with the trigger
+  `asked: <mode>`; refused while one runs. Both need no Docker
+  connection; `curl --unix-socket … http://orca/status` works too. One
+  cycle at a time; a second daemon on the same history directory is
+  refused at start.
 - **`orca daemon` limits per cycle**: `scheduler.max_objects` (default
   100) deletions at most, the best-ranked first, a container and the image
   needing it together or not at all (held as `max_objects`, logged as
@@ -166,6 +177,7 @@ change CLI output and JSON fields.
   as root with large volumes, and no "volume inode counts not measured"
   warning without root. `orca volumes`, `orca inventory` and `orca report`
   still count them.
+- `orca help` lists commands in a wider column (for `daemon status`).
 - `orca daemon` now deletes at most 100 candidates and runs at most 30
   minutes per cycle by default: on a host with more, the rest goes in the
   next cycles. Raise `scheduler.max_objects` / `scheduler.max_run_time` to

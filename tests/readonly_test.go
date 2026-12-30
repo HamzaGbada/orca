@@ -103,6 +103,11 @@ var allowedMutations = map[string]bool{
 	"internal/drivers/jsonl/jsonl.go os.CreateTemp": true,
 	"internal/drivers/jsonl/jsonl.go os.Rename":     true,
 	"internal/drivers/jsonl/jsonl.go os.Remove":     true,
+	// orca daemon's control socket, next to the audit logs: its directory,
+	// a stale socket nothing answers on removed, the new one made 0600.
+	"internal/drivers/unixsock/unixsock.go os.MkdirAll": true,
+	"internal/drivers/unixsock/unixsock.go os.Remove":   true,
+	"internal/drivers/unixsock/unixsock.go os.Chmod":    true,
 }
 
 func TestNoFilesystemMutation(t *testing.T) {

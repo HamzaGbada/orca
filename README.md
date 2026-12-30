@@ -70,6 +70,8 @@ orca <command> [flags]
   metrics     The orca_* metrics: storage, reclaimable, candidates, protected, GC runs
   recover     After a crash mid-run: reconcile its audit log with Docker (deletes nothing)
   daemon      Run GC on a schedule (scheduler: in the config, off by default)
+  daemon status  The running daemon: schedule, next GC, the last cycle's result
+  daemon run     Ask the running daemon for a cycle now (its safety level and limits)
   version     Print the Orca version
 
 Common flags: --host <host>     daemon URL (unix://, tcp://, ssh://) or a name from the
@@ -92,6 +94,9 @@ orca gc --interactive                   # Delete? [y/N] for each candidate, then
 orca recover                            # after a crash mid-run: reconcile its log with Docker (deletes nothing)
 orca daemon                             # GC on a schedule (scheduler: in the config, off by default), safety level 1: SAFE only
 orca daemon --set scheduler.mode=interval --set scheduler.interval=6h   # every 6 hours instead of daily
+orca daemon status                      # the running daemon: schedule, next GC, last cycle (its control socket)
+orca daemon run                         # a cycle now, as a scheduled one; orca daemon status shows its result
+curl --unix-socket ~/.local/state/orca/history/daemon.sock http://orca/status   # the same status, for scripts
 orca metrics                            # orca_storage_bytes, orca_reclaimable_bytes{class="safe"}, ...: one "name value" per line
 orca metrics --json | jq .storage_bytes # the same for scripts; orca daemon also rewrites <history dir>/metrics.txt each cycle
 orca report                             # what Docker uses and what could be reclaimed

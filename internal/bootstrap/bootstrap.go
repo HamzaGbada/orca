@@ -18,6 +18,7 @@ import (
 	"github.com/HamzaGbada/orca/internal/drivers/docker"
 	"github.com/HamzaGbada/orca/internal/drivers/filesystem"
 	"github.com/HamzaGbada/orca/internal/drivers/jsonl"
+	"github.com/HamzaGbada/orca/internal/drivers/unixsock"
 	"github.com/HamzaGbada/orca/internal/extensions/engine"
 	"github.com/HamzaGbada/orca/internal/extensions/remover"
 	"github.com/HamzaGbada/orca/internal/modules/accounting"
@@ -39,6 +40,10 @@ func Connect(ctx context.Context, opts cli.Options) (*cli.Services, error) {
 	cfg, err := config.Load(opts.ConfigPath, opts.Overrides...)
 	if err != nil {
 		return nil, err
+	}
+	if opts.NoDocker {
+		sock := controlSocket(cfg)
+		return &cli.Services{Close: func() error { return nil }, Control: sock, ControlSocket: string(sock)}, nil
 	}
 
 	target, err := resolveHost(opts.Host, cfg)
@@ -134,6 +139,9 @@ func Wire(cfg config.Config, dc Docker) *cli.Services {
 		UsageFile:      usageFile,
 		Telemetry:      cfg.Telemetry,
 		TelemetryStore: history(cfg),
+		ServeControl:   controlSocket(cfg).Serve,
+		Control:        controlSocket(cfg),
+		ControlSocket:  string(controlSocket(cfg)),
 		// An unreadable usage file is started over: it only ever adds uses.
 		NewWatcher: func(log *slog.Logger, wake chan<- struct{}) *usage.Watcher {
 			mem, err := readUsage(usageFile)
@@ -160,6 +168,11 @@ func readUsage(path string) (usage.Memory, error) {
 
 // metricsFile is the metrics file orca daemon keeps next to the audit logs.
 const metricsFile = "metrics.txt"
+
+// controlSocket is orca daemon's control socket, next to the audit logs.
+func controlSocket(cfg config.Config) unixsock.Socket {
+	return unixsock.Socket(filepath.Join(string(history(cfg)), "daemon.sock"))
+}
 
 // history is where the audit logs are kept.
 func history(cfg config.Config) jsonl.Dir {

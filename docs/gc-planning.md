@@ -664,6 +664,33 @@ couldn't look at Docker leaves the file as it was; failing to write it is
 logged and never stops the daemon.
 `configs/systemd/orca-daemon.service` is an example unit.
 
+**Control socket.** While it runs, `orca daemon` answers on a Unix domain
+socket, `daemon.sock` in the history directory (logged at start as
+`socket`): mode 0600 in the 0700 directory, so only its user (root, for
+the systemd unit) can ask, and no TCP port is opened. It speaks HTTP with
+JSON (guide 01 §5.3):
+
+| Request | Answer |
+|---|---|
+| `GET /status` | 200: version, pid, start time, schedule, mode, safety level, limits, the next due time, whether a cycle runs (since when), cycles since start, the last cycle (trigger, start and end, result, error, outcome and counts, recovered, audit log), socket, metrics and usage files, telemetry |
+| `POST /run` | 202 `{"started":true}`: a cycle starts now; 409 while one runs |
+
+`orca daemon status` (`--json`: the same object) and `orca daemon run` ask
+it, with the same configuration as the daemon (the history directory);
+they need no Docker connection. Scripts can too:
+`curl --unix-socket <history dir>/daemon.sock http://orca/status`.
+
+An asked cycle is a scheduled one in every respect (safety level, limits,
+lock, audit log), its trigger prefixed `asked: ` (`asked: daily`,
+`asked: disk-pressure WARNING 87.0%`); in disk-pressure mode it still
+deletes nothing below WARNING. It doesn't move the schedule. One cycle runs
+at a time: a scheduled one due meanwhile waits for it; at stop, the daemon
+waits for it to end. A second daemon on the same history directory is
+refused at start ("another orca daemon is running"), before it watches or
+records anything; a socket left by one that died is replaced. A socket
+that can't be made (e.g. a path over the 108 bytes Unix allows) is a
+warning: the daemon runs without it.
+
 **Usage it records.** While it runs, `orca daemon` follows the Docker
 event stream and records, per image, how many containers started from it
 and when it was last used, and per volume, how many times it was mounted
