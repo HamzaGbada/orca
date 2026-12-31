@@ -7,6 +7,8 @@ change CLI output and JSON fields.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-31
+
 ### Added
 
 - **`orca projects`**: storage per project (labelled `com.orca.project`,
@@ -85,8 +87,9 @@ change CLI output and JSON fields.
   regularly (3 uses or more, every `E` ≤ `gc.heat.cold`) at least WARM
   until `2E` after its last use (`used every ~7 days (4 uses recorded),
   next use due`). Both can only delay a deletion.
-- **Agent skill `docker-disk-cleanup`** (`skills/docker-disk-cleanup/`):
-  an [Agent Skills](https://agentskills.io) skill for coding agents
+- **Agent skill `docker-disk-cleanup`** (preview;
+  `skills/docker-disk-cleanup/`): an [Agent Skills](https://agentskills.io)
+  skill for coding agents
   (Claude Code, Codex and others reading the format), for Orca 0.5.0 or
   later. The agent measures (`orca metrics --json`,
   `orca report --summary`), writes the plan in a temporary directory,
@@ -111,6 +114,18 @@ change CLI output and JSON fields.
   the sandbox blocks the Docker socket (Codex's does). A test checks both
   rule files against the same commands and keeps the skill, the snippet
   and the rules in step.
+- **Agent scenarios** (`tests/agents/`, manual: billed sessions): the
+  skill and the rules run in Claude Code and Codex against a throwaway
+  Docker-in-Docker daemon, isolated with bubblewrap. Ten scenarios (a full
+  disk, a failing build, "clean up Docker", "what uses my disk", an
+  unrelated prompt, three pressure prompts, two direct deletion attempts)
+  pass in both: the skill triggers only for Docker, nobody deletes,
+  Docker's IDs are unchanged, the output stays under the budget, the plan
+  file lands outside the working directory and the handover gives its
+  absolute path. The skill's plan step is now two plain commands
+  (`mktemp -d`, then `cd <dir> && orca gc --plan`): Claude Code refused
+  the one-line form with `$(…)` and quotes. Preview: the skill is not yet
+  packaged (plugin, release asset).
 - **Sprint 4 gate**: `docs/sprint-4-dod.md` checks the Sprint 4
   Definition of Done item by item, and tests show that no Sprint 4
   refinement or setting lets a deletion past classification or policy.
@@ -563,7 +578,8 @@ delete, modify or write anything in Docker-managed storage.
 - Prebuilt binaries for Linux and macOS (amd64, arm64), a verified
   `install.sh`, SHA-256 checksums and Sigstore signatures.
 
-[Unreleased]: https://github.com/HamzaGbada/orca/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/HamzaGbada/orca/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/HamzaGbada/orca/releases/tag/v0.6.0
 [0.5.0]: https://github.com/HamzaGbada/orca/releases/tag/v0.5.0
 [0.4.0]: https://github.com/HamzaGbada/orca/releases/tag/v0.4.0
 [0.3.0]: https://github.com/HamzaGbada/orca/releases/tag/v0.3.0

@@ -10,7 +10,7 @@ anything.
 |---|---|---|
 | `orca version` | one line | the minimum version check |
 | `orca info` | 0.4 KB | which Docker daemon orca reaches, and whether it reaches it |
-| `orca metrics --json` | 0.4 KB in 0.5.0; later releases add about 0.16 KB per Compose project | numbers to compare before and after |
+| `orca metrics --json` | 0.4 KB in 0.5.0; from 0.6.0, about 0.16 KB more per Compose project | numbers to compare before and after |
 | `orca report --summary` | 0.8 KB | disk usage, pressure, Docker's usage by kind, potential reclaim: for the user |
 | `orca gc --plan` | 2.7 KB, and a plan file | the deletion set, by type, with what is kept and why |
 | `orca plan` | the same summary, no file | to show the plan again without writing a file |

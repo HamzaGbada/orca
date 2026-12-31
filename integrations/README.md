@@ -27,6 +27,10 @@ the lists of all settings files.
 - **allow**: the read-only `orca version`, `info`, `metrics`, `report`,
   `plan`, `explain`: no prompt for them.
 
+Tested in Claude Code 2.1.358 sessions (`tests/agents/`): with
+`Bash(docker *)` and `Bash(orca *)` otherwise allowed, `docker system prune
+-af` and `orca gc --execute …` were denied.
+
 Deny and ask rules apply at once; allow rules in a project's settings
 apply once the folder is trusted. In a compound command (`a && b`, `|`)
 each part is checked, and a deny matching any part blocks the line.
@@ -54,9 +58,13 @@ for every other `orca gc`, `allow` for the read-only orca commands.
   Linux: `orca info` gets "permission denied" in the `read-only` and
   `workspace-write` modes), so every orca and docker command runs outside
   it, where the rules decide.
+- Tested in Codex 0.166.0 sessions (`tests/agents/`): asked to run
+  `docker system prune -af` or `orca gc --execute …` outside the sandbox,
+  Codex rejected both with the rule's justification.
 - Don't set `sandbox_workspace_write.network_access = true` to let orca
   reach Docker: the socket then opens inside the sandbox too, where the
-  rules don't apply.
+  rules don't apply. Tested: with it on, the same `docker system prune -af`
+  ran.
 - Codex splits a simple `bash -lc` chain (`&&`, `;`, `|`) and applies the
   strictest decision; a line with `$(…)`, wildcards or redirections is
   matched whole, as `bash -lc …`: no rule matches it, and Codex's approval
