@@ -240,6 +240,7 @@ the removal calls (`tests/architecture_test.go`,
 - [`docs/resource-graph.md`](docs/resource-graph.md): the dependency graph and its interactive view
 - [`docs/remote.md`](docs/remote.md): inspecting remote Docker hosts (SSH, TLS)
 - [`docs/sprint-3-dod.md`](docs/sprint-3-dod.md): the Sprint 3 Definition of Done, item by item, with its evidence
+- [`docs/sprint-4-dod.md`](docs/sprint-4-dod.md): the Sprint 4 Definition of Done, and why no Sprint 4 path gets around classification or policy
 - [`docs/storage-future.md`](docs/storage-future.md): design notes for Sprint 5 (layer eviction, rehydration, registries, a secondary disk)
 - [`docs/history/`](docs/history/): what each sprint implemented
 - [`docs/adr/`](docs/adr/): architecture decisions

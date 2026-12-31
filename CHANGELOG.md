@@ -85,6 +85,9 @@ change CLI output and JSON fields.
   regularly (3 uses or more, every `E` ≤ `gc.heat.cold`) at least WARM
   until `2E` after its last use (`used every ~7 days (4 uses recorded),
   next use due`). Both can only delay a deletion.
+- **Sprint 4 gate**: `docs/sprint-4-dod.md` checks the Sprint 4
+  Definition of Done item by item, and tests show that no Sprint 4
+  refinement or setting lets a deletion past classification or policy.
 - **Metrics per project and of the daemon**: `orca metrics` (and
   `metrics.txt`) add `orca_project_storage_bytes{project}` and
   `orca_project_reclaimable_bytes{project,class}`, counted as

@@ -126,3 +126,16 @@ recommend moving large, rarely used volumes to a bind-backed volume on a
 roomier filesystem (Sprint 4's volume recommendation engine,
 recommendation only), and revisit per-layer placement with the Sprint 5
 eviction research.
+
+## 6. Generational scanning (deferred from Sprint 4, step 102)
+
+Scanning resources at different rates by age (generations) was measured
+and deferred: on the reference host (about 1,500 resources) a scan takes
+5.5 s, 4.5 s of it in `docker system df -v`, one global call with no
+per-resource variant; listing and inspecting everything else takes under
+0.1 s. And SAFE means nothing anywhere uses a resource, so every plan needs
+the whole graph. Rescanning some resources less often would save little
+and make plans staler. The per-resource cost that grows with data, the
+volume inode walk, is already skipped for planning. Revisit if Docker
+gains per-resource disk usage, or if hosts with far more resources show a
+different profile ([sprint-4-dod.md](sprint-4-dod.md)).

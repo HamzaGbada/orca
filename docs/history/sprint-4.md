@@ -1307,3 +1307,70 @@ Released version at the time: v0.5.0; under `[Unreleased]`, with steps
 ### Next
 
 - Step 108: the Sprint 4 gate (`09-implementation-order.md`).
+
+## Part 18: Sprint 4 gate (step 108) (2026-12-31)
+
+Released version at the time: v0.5.0; under `[Unreleased]`, with steps
+101 to 107 (committed by the user up to 105).
+
+### Decisions (asked before closing)
+
+- **Generational scan scheduling: deferred, recorded.** Part 12's
+  measurements stand; the gate passes with it as an exception, and it moves
+  to `docs/storage-future.md` §6.
+- **A gate test** for the last DoD item (no automated path around
+  classification or policy), on top of the per-feature tests.
+
+### What was checked
+
+- Every DoD item against code and tests: `docs/sprint-4-dod.md` (done,
+  replaced, deferred; every cited test checked to exist).
+- Who can delete: only the executor reaches `remover.Remover`
+  (`TestOnlyExecutorUsesRemover`), built once in bootstrap; its callers are
+  `orca gc --execute`, `--interactive` and the daemon's cycle (scheduled or
+  asked through the socket), which plans with `gc.Analyze`, selects only
+  eligible candidates, refuses a class its level doesn't allow, and runs
+  the executor (lock, audit log, `Recheck` before each removal).
+
+### What was implemented
+
+- `internal/modules/gc/sprint4_gate_test.go`: `TestSprint4OrderOnlyRefinements`
+  (heat, budget priority, cache lifecycle and priority: order changes,
+  classes and deletion decisions don't, in the plan and the analysis),
+  `TestSprint4DeletesNothingNew` (keep-latest, project retention, stricter
+  volume types, recorded usage: the deletion set only shrinks),
+  `TestSprint4KeepsWhatClassificationKeeps` (the most aggressive settings
+  never reach what Sprint 2 keeps or protects). Each checks it isn't
+  vacuous.
+- Docs: `docs/sprint-4-dod.md` (new), `docs/storage-future.md` §6, README
+  link.
+
+### Found while checking
+
+- The first version read classes only from the analysis; selection and
+  the executor read the plan's candidates, where budget and cache ordering
+  write. A planted "over budget is SAFE" survived until the test compared
+  both views.
+- "May only keep more" holds for keep-latest, project retention, volume
+  types and usage, not for per-category and per-project retentions, which
+  may be shorter than the global one by the user's choice (as a shorter
+  global retention could in Sprint 3). Hence the third test: whatever
+  they are set to, classification still keeps what it keeps.
+
+### Tests
+
+- Planted bypasses, each tied to a Sprint 4 setting: 8, all caught (heat
+  making ICE SAFE; budget and cache priority making SAFE; project
+  policies, cache `max_age` and keep-latest un-keeping reachable
+  resources; aggressive settings dropping EXTERNAL; used volumes
+  unkept). Two first tries dropped a protection while the resource stayed
+  reachable (still kept: not a bypass) and were redone.
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`; the full integration suite; no `orca-it-*`
+  resource and no new dangling volume left.
+
+### Next
+
+- Sprint 4.1, the agentic skill (steps 108.1 to 108.8,
+  `07-a-sprint-4.1-agentic-skill.md`); and, when the user wants it, a
+  release of what is under `[Unreleased]` (steps 101 to 108).
