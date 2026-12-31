@@ -64,6 +64,16 @@ large REVIEW candidates, volumes, images marked "origin unknown".
 To read a plan's classes and reasons, see
 [reading a plan](references/reading-a-plan.md).
 
+The plan's REVIEW lines group the candidates by reason, with their size.
+To name the REVIEW candidates of one type, filter the details, one line
+each (don't list SAFE ones: the totals cover them, and the lists are long):
+
+```sh
+orca plan --details | grep '^REVIEW *image'
+```
+
+(`volume`, `container` or `buildcache` for the other types.)
+
 For one resource (a name, or an ID or its start, as the plan prints it):
 
 - `orca explain <resource>`: its class, the reasons, the deletion policy.
@@ -112,4 +122,5 @@ reconciles the run's audit log with Docker and deletes nothing.
   hand over. See [commands](references/commands.md) for these options.
 - Keep your context small: never read `orca plan --json`,
   `orca plan --details` or `orca inventory` whole (each can be hundreds of
-  kilobytes). Use `orca explain` for single resources.
+  kilobytes), and never read the plan file (as large): note its path and
+  hand it over. Use `orca explain` for single resources.

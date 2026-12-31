@@ -92,26 +92,82 @@ func TestSkillIsAValidAgentSkill(t *testing.T) {
 	}
 }
 
-// orcaCommands are the orca command lines the skill's files name: in
-// inline code and in code blocks, up to a shell operator.
-func orcaCommands(t *testing.T) map[string][]string {
+// An orcaUse is one orca command line the skill's files name, in inline
+// code or a code block, up to a shell operator.
+type orcaUse struct {
+	file    string
+	args    string // after "orca"
+	pipe    string // the command its output is piped into, if any
+	context string // the markdown block it is in, and its section heading
+}
+
+// skillBlocks splits a markdown file into blocks (paragraphs, list items,
+// table rows, code blocks), each with its section heading.
+func skillBlocks(text string) []string {
+	var blocks []string
+	heading, cur, fence := "", "", false
+	flush := func() {
+		if strings.TrimSpace(cur) != "" {
+			blocks = append(blocks, heading+"\n"+cur)
+		}
+		cur = ""
+	}
+	for _, line := range strings.Split(text, "\n") {
+		switch {
+		case strings.HasPrefix(line, "```"):
+			if fence = !fence; fence {
+				flush()
+			}
+			cur += line + "\n"
+			if !fence {
+				flush()
+			}
+		case fence:
+			cur += line + "\n"
+		case strings.HasPrefix(line, "#"):
+			flush()
+			heading = line
+		case strings.TrimSpace(line) == "", strings.HasPrefix(line, "|"), strings.HasPrefix(line, "- "):
+			flush()
+			cur = line + "\n"
+		default:
+			cur += line + "\n"
+		}
+	}
+	flush()
+	return blocks
+}
+
+func orcaUses(t *testing.T) []orcaUse {
 	files, _ := filepath.Glob(filepath.Join(skillDir, "references", "*.md"))
 	files = append(files, filepath.Join(skillDir, "SKILL.md"))
 	code := regexp.MustCompile("(?s)```[a-z]*\n(.*?)```|`([^`\n]+)`")
-	cmd := regexp.MustCompile(`(?:^|[\s(])orca((?: [^\s|&;]+)*)`)
-	out := map[string][]string{}
+	cmd := regexp.MustCompile(`(?:^|[\s(])orca((?: [^\s|&;]+)*)(?:\s*\|\s*(\S+))?`)
+	var out []orcaUse
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, c := range code.FindAllStringSubmatch(string(b), -1) {
-			for _, line := range strings.Split(c[1]+c[2], "\n") {
-				for _, m := range cmd.FindAllStringSubmatch(line, -1) {
-					out[strings.TrimSpace(m[1])] = append(out[strings.TrimSpace(m[1])], filepath.Base(f))
+		for _, block := range skillBlocks(string(b)) {
+			for _, c := range code.FindAllStringSubmatch(block, -1) {
+				for _, line := range strings.Split(c[1]+c[2], "\n") {
+					for _, m := range cmd.FindAllStringSubmatch(line, -1) {
+						out = append(out, orcaUse{filepath.Base(f), strings.TrimSpace(m[1]), m[2], block})
+					}
 				}
 			}
 		}
+	}
+	return out
+}
+
+// orcaCommands maps each orca command line the skill names to the files
+// naming it.
+func orcaCommands(t *testing.T) map[string][]string {
+	out := map[string][]string{}
+	for _, u := range orcaUses(t) {
+		out[u.args] = append(out[u.args], u.file)
 	}
 	return out
 }
@@ -188,6 +244,61 @@ func TestSkillCommandsExist(t *testing.T) {
 		if len(sets) > 0 {
 			if _, err := config.Load("", sets...); err != nil {
 				t.Errorf("%v: orca %s: %v", where, line, err)
+			}
+		}
+	}
+}
+
+// growing are the orca commands whose output grows with the number of
+// Docker resources (measured in step 108.2: tens of kilobytes to
+// megabytes on a host with 750 candidates).
+func growing(args string) bool {
+	words := strings.Fields(args)
+	if len(words) == 0 {
+		return false
+	}
+	switch words[0] {
+	case "inventory", "images", "volumes", "layers", "containers", "networks", "graph":
+		return true
+	case "plan", "gc":
+		return slices.Contains(words, "--details") || slices.Contains(words, "--json")
+	}
+	return false
+}
+
+// The skill keeps the agent's context small (07-a §5): it names a command
+// whose output grows with Docker's resources only to say never to read it
+// whole, or piped into grep; and it never reads the plan file.
+func TestSkillKeepsOutputSmall(t *testing.T) {
+	var never, filtered int
+	for _, u := range orcaUses(t) {
+		switch {
+		case !growing(u.args):
+		case u.pipe == "grep":
+			filtered++
+		case strings.Contains(strings.ToLower(u.context), "never"):
+			never++
+		default:
+			t.Errorf("%s: orca %s: its output grows with Docker's resources: say never to read it whole, or pipe it into grep", u.file, u.args)
+		}
+	}
+	if never == 0 || filtered == 0 {
+		t.Errorf("found %d large commands marked never and %d filtered: the skill should name both", never, filtered)
+	}
+
+	reads := regexp.MustCompile(`(?:^|[\s|;&(])(?:cat|less|more|head|tail|grep|sed|awk|jq|yq|bat|vi|vim|nano)\s[^|;&]*gc-plan-`)
+	code := regexp.MustCompile("(?s)```[a-z]*\n(.*?)```|`([^`\n]+)`")
+	files, _ := filepath.Glob(filepath.Join(skillDir, "references", "*.md"))
+	for _, f := range append(files, filepath.Join(skillDir, "SKILL.md")) {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range code.FindAllStringSubmatch(string(b), -1) {
+			for _, line := range strings.Split(c[1]+c[2], "\n") {
+				if reads.MatchString(line) {
+					t.Errorf("%s: %q reads a plan file (hundreds of kilobytes): hand its path over instead", filepath.Base(f), line)
+				}
 			}
 		}
 	}

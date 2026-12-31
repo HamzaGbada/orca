@@ -87,3 +87,99 @@ when it started: v0.5.0 (steps 101 to 108 of Sprint 4 under
 ### Next
 
 - Step 108.2: measure the output budget and fix the command set.
+
+---
+
+## Part 2: the output budget (step 108.2) (2026-12-31)
+
+### Decisions (asked before implementing)
+
+- **No new flag.** The agent finds the candidates that need attention in
+  the plan summary's REVIEW lines (grouped by reason, with sizes), then
+  names them one type at a time with
+  `orca plan --details | grep '^REVIEW *<type>'`. A compact
+  `orca plan --top N` waits until the harness tests (step 108.4) show the
+  need, as the plan says.
+- **A static test now**, the session measurement in step 108.4: the test
+  fails if the skill names a command whose output grows with Docker's
+  resources without saying never to read it whole or piping it into
+  `grep`, or reads a plan file.
+
+### Measured
+
+Read-only, on this host (Docker 29.2.1, 750 candidates, 26 Compose
+projects), with the current build and with v0.5.0 built from its tag,
+the plans written in temporary directories:
+
+| Command | current | v0.5.0 |
+|---|---|---|
+| `orca version` | 26 B | 26 B |
+| `orca info` | 0.4 KB | 0.4 KB |
+| `orca metrics --json` | 4.6 KB | 0.4 KB |
+| `orca report --summary` (with stderr) | 0.8 KB | 0.8 KB |
+| `orca gc --plan` (with stderr) | 2.7 KB | 2.8 KB |
+| `orca plan --details \| grep '^REVIEW *image'` / `volume` | 2.8 / 7.4 KB | same |
+| `orca explain <resource>` / `--why-not` | 0.2–2.0 / 0.2–0.9 KB | |
+| `orca plan --details` | 99 KB | 99 KB |
+| `orca plan --json` | 876 KB | 773 KB |
+| the plan file | 729 KB | 639 KB |
+| `orca inventory` | 1.9 MB | 1.8 MB |
+| `orca images` / `volumes` / `layers` | 43 / 30 / 35 KB | |
+
+A whole session as the skill describes it (the measures twice, one
+plan, the REVIEW lists of two types, three `explain`) reads about 29 KB
+with the current build and 21 KB with v0.5.0: under the 32 KB budget the
+skill now states. `orca explain` was measured on the largest candidate
+of each type and class.
+
+### Found
+
+- **The skill's filter didn't work.** `orca plan --details | head -40`
+  (step 108.1) shows only the summary: it is 47 lines before the
+  candidate table starts, and the table is ordered by score, not size.
+  Replaced by the `grep` on class and type.
+- **The plan file is as large as `plan --json`** (729 KB): the skill
+  said nothing about it. It now says never to read it, and the test
+  catches a `cat`, `less`, `grep`, `jq`... of a `gc-plan-` file.
+- **SAFE lists are long** (20 to 30 KB a type here): the skill lists only
+  REVIEW candidates, which need the user's judgement; the summary's totals
+  cover SAFE.
+- The per-resource lists (`orca images`, `volumes`, `layers`,
+  `containers`, `networks`, `graph`) also grow with Docker's resources;
+  added to "never read whole".
+
+### Implemented
+
+- `SKILL.md` step 4: the REVIEW filter; the rules: never read the plan
+  file.
+- `references/commands.md`: measured sizes, the filter, the larger
+  "never read whole" list, why `head` doesn't help, an "Output budget"
+  section.
+- `tests/skill_test.go`: `orcaUses` records each orca command line with
+  the command it is piped into and its markdown block and section
+  (`skillBlocks`); `orcaCommands` is built from it.
+  `TestSkillKeepsOutputSmall`: a growing command (`growing`) needs
+  "never" in its block or heading, or a pipe into `grep`; at least one of
+  each must exist (the parser works); no code reads a `gc-plan-` file.
+
+### Tests
+
+- Planted drift, 11 cases, all caught: the rule without "never", the
+  fence unfiltered, `head` instead of `grep` in the table, `cat` of the
+  plan file, `less` of a plan file, `orca images` in the table of
+  commands to use, `orca volumes` in a code block, `gc --plan --json`
+  in step 3, the "never" heading renamed, `orca inventory | jq .`, and a
+  use of `orca images` among the "Never" rules (caught because list
+  items are separate blocks; it survives without that split).
+- Mutants of the test's own parser: a `\|` replacement for table cells
+  survived and was removed (the pipe is found without it).
+- The filter run as written on both builds: same rows; nothing written
+  to the repository.
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`. No production code changed: the integration
+  suite was not rerun.
+
+### Next
+
+- Step 108.3: the enforcement rules for Claude Code and Codex, and the
+  AGENTS.md fallback.

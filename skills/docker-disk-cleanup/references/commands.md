@@ -9,13 +9,14 @@ anything.
 | Command | Output | What for |
 |---|---|---|
 | `orca version` | one line | the minimum version check |
-| `orca info` | a few lines | which Docker daemon orca reaches, and whether it reaches it |
-| `orca metrics --json` | one small JSON object | numbers to compare before and after |
-| `orca report --summary` | about 20 lines | disk usage, pressure, Docker's usage by kind, potential reclaim: for the user |
-| `orca gc --plan` | about 40 lines, and a plan file | the deletion set, by type, with what is kept and why |
+| `orca info` | 0.4 KB | which Docker daemon orca reaches, and whether it reaches it |
+| `orca metrics --json` | 0.4 KB in 0.5.0; later releases add about 0.16 KB per Compose project | numbers to compare before and after |
+| `orca report --summary` | 0.8 KB | disk usage, pressure, Docker's usage by kind, potential reclaim: for the user |
+| `orca gc --plan` | 2.7 KB, and a plan file | the deletion set, by type, with what is kept and why |
 | `orca plan` | the same summary, no file | to show the plan again without writing a file |
-| `orca explain <resource>` | about 20 lines | one resource: class, reasons, deletion policy, score |
-| `orca explain <resource> --why-not` | a few lines | why one resource is not a candidate |
+| `orca plan --details \| grep '^REVIEW *image'` | about 0.15 KB per candidate of that type | the REVIEW candidates of one type, one line each |
+| `orca explain <resource>` | up to about 2 KB | one resource: class, reasons, deletion policy, score |
+| `orca explain <resource> --why-not` | up to about 0.9 KB | why one resource is not a candidate |
 | `orca recover` | a few lines | after an interrupted run: reconciles its audit log with Docker, deletes nothing |
 
 `<resource>` is a container or volume name, an image reference, an ID or
@@ -28,14 +29,29 @@ figures") and the plan file's name. Exit status 0 is success, 1 an error,
 
 ## Commands never to read whole
 
+Their output grows with the number of resources Docker has.
+
 | Command | Why |
 |---|---|
-| `orca plan --json` | every candidate with every reason: hundreds of kilobytes |
-| `orca plan --details`, `orca gc --plan --details` | one line per candidate: often over 100 KB |
+| `orca plan --json`, `orca gc --plan --json` | every candidate with every reason: hundreds of kilobytes |
+| `orca plan --details`, `orca gc --plan --details` | the summary, then one line per candidate: often 100 KB |
+| the plan file (`gc-plan-….yaml`) | every candidate with its checks: hundreds of kilobytes. Note its path, hand it over |
 | `orca inventory` | every resource Docker has: megabytes |
+| `orca images`, `orca volumes`, `orca layers`, `orca containers`, `orca networks`, `orca graph` | one line or node per resource: tens of kilobytes |
 
-If you need one candidate, use `orca explain`. If you need to look at the
-largest candidates, filter: `orca plan --details | head -40`.
+If you need one candidate, use `orca explain`. To list candidates, list
+the REVIEW candidates of one type, as above: a few kilobytes. Don't list
+SAFE candidates: they need no judgement, the summary's totals cover them,
+and their lists are long (here 20 to 30 KB a type). `head` does not help:
+the summary comes first, and the candidates are ordered by score, not size.
+
+## Output budget
+
+Measured on a host with 750 candidates and 26 Compose projects, the whole
+workflow reads about 30 KB (8k tokens) in all: the measures twice, one
+plan, the REVIEW lists of two types and three `orca explain`. Keep a
+session under 32 KB: plan again only when the user asks, and list one
+type at a time.
 
 ## Commands never to run
 

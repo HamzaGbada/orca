@@ -93,7 +93,12 @@ change CLI output and JSON fields.
   explains it, and gives the person the `orca gc --execute` command for
   their own terminal; it never deletes. Two references: the commands and
   their output sizes, and how to read a plan. Tests keep it a valid skill
-  and in step with the CLI (commands, flags, `--set` keys).
+  and in step with the CLI (commands, flags, `--set` keys). It stays within
+  a measured output budget (about 30 KB a session on a host with 750
+  candidates): it lists REVIEW candidates one type at a time with
+  `orca plan --details | grep`, never reads `plan --json`, `inventory`,
+  the per-resource lists or the plan file, and a test fails if it names
+  one of those unfiltered.
 - **Sprint 4 gate**: `docs/sprint-4-dod.md` checks the Sprint 4
   Definition of Done item by item, and tests show that no Sprint 4
   refinement or setting lets a deletion past classification or policy.
