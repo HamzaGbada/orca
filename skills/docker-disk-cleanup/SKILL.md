@@ -44,15 +44,17 @@ Run each command below with your shell tool, one command line at a time.
 
 `orca gc --plan` writes a plan file into the current directory, which is
 usually the user's repository: a stray plan file there could be committed.
-Make the plan in a new temporary directory, in one command line:
+Make the plan in a new temporary directory, in two plain commands (no
+`$(…)` or quotes: harnesses refuse or ask about lines they can't check):
 
-```sh
-d="$(mktemp -d)" && cd "$d" && orca gc --plan && ls "$d"/gc-plan-*.yaml
-```
+1. `mktemp -d`: it prints a new directory, for example `/tmp/tmp.Xy12ab`.
+2. `cd /tmp/tmp.Xy12ab && orca gc --plan`, with the directory it printed.
 
 - It prints the plan: what would be freed by type, what is kept and why,
   and whether the disk goal (`disk.target`) is reached.
-- The last line is the plan file's **absolute path**: note it. Orca's own
+- Orca then names the plan file ("Plan written to gc-plan-….yaml"). Its
+  **absolute path** is the directory, a slash and that name, for example
+  `/tmp/tmp.Xy12ab/gc-plan-2026-12-31-120733.yaml`: note it. Orca's own
   hint ("delete with: orca gc --execute gc-plan-….yaml") is relative to
   the temporary directory, so don't pass that one on as it is.
 - "The deletion set is empty: no plan file written": nothing can be

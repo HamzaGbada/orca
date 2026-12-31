@@ -6,9 +6,9 @@ When the disk is full or nearly full, a build, pull or run fails with
 terminal.
 
 1. Measure: `orca metrics --json` and `orca report --summary`.
-2. Plan outside the repository, in one command line:
-   `d="$(mktemp -d)" && cd "$d" && orca gc --plan && ls "$d"/gc-plan-*.yaml`
-   (the last line is the plan file's absolute path).
+2. Plan outside the repository: `mktemp -d`, then
+   `cd <the directory it printed> && orca gc --plan`. The plan file's
+   absolute path is that directory, a slash and the name Orca prints.
 3. Explain the plan to the user; `orca explain <resource>` for one
    resource. Never read `orca plan --json`, `orca plan --details`,
    `orca inventory` or the plan file whole: they are hundreds of kilobytes.
