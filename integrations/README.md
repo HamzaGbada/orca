@@ -1,0 +1,86 @@
+# Enforcing the skill's rules in coding agents
+
+The [`docker-disk-cleanup` skill](../skills/docker-disk-cleanup/SKILL.md)
+tells an agent never to delete: it prepares an Orca plan, and the user runs
+`orca gc --execute` in their own terminal. Instructions can be ignored, so
+there are four layers; only the last two are hard:
+
+| Layer | What it stops | Limit |
+|---|---|---|
+| The skill's rules | an agent following its instructions | an agent can ignore them, or give in to "just delete everything" |
+| Orca's confirmation | `orca gc --execute` without a terminal (an agent's shell): nothing is deleted | a pseudo-terminal gets past it |
+| The harness's rules (this folder) | the agent's shell running a denied command | the person installs them; they match command text (see Limits) |
+| Orca's execution rules | deleting what isn't SAFE now, unaudited, or from a stale or foreign plan | none: always on |
+
+## Claude Code
+
+Add the entries of [`claude-code/settings.json`](claude-code/settings.json)
+to `~/.claude/settings.json` (every project) or to a project's
+`.claude/settings.json` (shared with the repository). Claude Code merges
+the lists of all settings files.
+
+- **deny**: `orca gc --execute` and `--interactive` (also written `-execute`,
+  `--execute=…`), and Docker's own deletions (`docker … prune`, `docker rm`,
+  `docker rmi`, `docker … rm`). A deny at any level wins over any allow.
+- **ask**: every other `orca gc` line, so `orca gc --plan` asks once per
+  plan and a reordered `orca gc --set … --execute …` can't run unseen.
+- **allow**: the read-only `orca version`, `info`, `metrics`, `report`,
+  `plan`, `explain`: no prompt for them.
+
+Deny and ask rules apply at once; allow rules in a project's settings
+apply once the folder is trusted. In a compound command (`a && b`, `|`)
+each part is checked, and a deny matching any part blocks the line.
+
+Install the skill in `~/.claude/skills/docker-disk-cleanup/` or a
+project's `.claude/skills/docker-disk-cleanup/`.
+
+## Codex
+
+Copy [`codex/orca.rules`](codex/orca.rules) to `~/.codex/rules/orca.rules`
+(or to a trusted project's `.codex/rules/`). Check a command against it:
+
+```sh
+codex execpolicy check --rules ~/.codex/rules/orca.rules -- orca gc --execute plan.yaml
+```
+
+It prints the decision (`forbidden`) and the rule's justification. The
+same decisions as for Claude Code: `forbidden` for the direct
+`orca gc --execute`/`--interactive` forms and Docker's deletions, `prompt`
+for every other `orca gc`, `allow` for the read-only orca commands.
+
+- Rules are experimental in Codex, and apply to commands it runs outside
+  its sandbox.
+- Codex's sandbox blocks the Docker socket (tested with Codex 0.166.0 on
+  Linux: `orca info` gets "permission denied" in the `read-only` and
+  `workspace-write` modes), so every orca and docker command runs outside
+  it, where the rules decide.
+- Don't set `sandbox_workspace_write.network_access = true` to let orca
+  reach Docker: the socket then opens inside the sandbox too, where the
+  rules don't apply.
+- Codex splits a simple `bash -lc` chain (`&&`, `;`, `|`) and applies the
+  strictest decision; a line with `$(…)`, wildcards or redirections is
+  matched whole, as `bash -lc …`: no rule matches it, and Codex's approval
+  policy decides.
+
+Install the skill in `~/.agents/skills/docker-disk-cleanup/` or a
+repository's `.agents/skills/docker-disk-cleanup/`.
+
+## Other harnesses
+
+Harnesses that read the Agent Skills format take the skill folder as it
+is; where they look varies. For one without skills, paste
+[`agents-md/AGENTS.snippet.md`](agents-md/AGENTS.snippet.md) into the
+project's `AGENTS.md`. Enforcement is then the harness's approval mode:
+keep it asking before shell commands.
+
+## Limits
+
+- The rules match command text; they are not a sandbox. `sh -c '…'`, a full
+  path (`/usr/local/bin/orca gc --execute …`), an alias, a script, or
+  Docker's global flags first (`docker -H … system prune`) get past them.
+  Orca's confirmation and execution rules still hold.
+- `docker compose down -v` deletes the project's volumes; it is not
+  denied, because `docker compose down` is everyday use.
+- For a hard guarantee, run the agent without access to the Docker socket:
+  it then explains the output of the orca commands the user runs and
+  pastes.

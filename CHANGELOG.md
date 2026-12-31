@@ -99,6 +99,18 @@ change CLI output and JSON fields.
   `orca plan --details | grep`, never reads `plan --json`, `inventory`,
   the per-resource lists or the plan file, and a test fails if it names
   one of those unfiltered.
+- **Harness rules for the skill** (`integrations/`): a Claude Code
+  permissions snippet and a Codex rules file (`orca.rules`, checked with
+  `codex execpolicy check`) that block `orca gc --execute`/`--interactive`
+  and Docker's own deletions (`docker … prune`, `docker rm`, `docker rmi`,
+  `docker … rm`), ask before any other `orca gc`, and allow Orca's
+  read-only commands; an `AGENTS.md` snippet for harnesses without skills;
+  `integrations/README.md` on installing them and their limits (they match
+  command text: not a sandbox). The skill now names every Docker deletion
+  command it forbids, and asks to run orca outside an agent's sandbox when
+  the sandbox blocks the Docker socket (Codex's does). A test checks both
+  rule files against the same commands and keeps the skill, the snippet
+  and the rules in step.
 - **Sprint 4 gate**: `docs/sprint-4-dod.md` checks the Sprint 4
   Definition of Done item by item, and tests show that no Sprint 4
   refinement or setting lets a deletion past classification or policy.

@@ -1,0 +1,54 @@
+# Orca's rules for Codex: copy to ~/.codex/rules/orca.rules.
+# Check a command with:
+#   codex execpolicy check --rules ~/.codex/rules/orca.rules -- orca gc --execute plan.yaml
+# Rules apply to commands Codex runs outside its sandbox. Its sandbox
+# blocks the Docker socket, so orca and docker commands run outside it.
+# When several rules match, the strictest wins: forbidden, prompt, allow.
+
+# The user runs the deletion in their own terminal.
+prefix_rule(
+    pattern = ["orca", "gc", ["--execute", "-execute", "--interactive", "-interactive"]],
+    decision = "forbidden",
+    justification = "orca gc --execute and --interactive delete: the user runs them in their own terminal",
+    match = [["orca", "gc", "--execute", "/tmp/x/gc-plan.yaml"], ["orca", "gc", "-interactive"]],
+    not_match = [["orca", "gc", "--plan"]],
+)
+
+# Any other orca gc line (orca gc --plan, or flags in another order) asks.
+prefix_rule(
+    pattern = ["orca", "gc"],
+    decision = "prompt",
+    justification = "orca gc --plan writes a plan file; orca gc can also delete",
+    match = [["orca", "gc", "--plan"], ["orca", "gc", "--set", "gc.volumes.enabled=true", "--execute", "p.yaml"]],
+)
+
+# Orca's read-only commands.
+prefix_rule(
+    pattern = ["orca", ["version", "info", "metrics", "report", "plan", "explain"]],
+    decision = "allow",
+    match = [["orca", "metrics", "--json"], ["orca", "plan", "--details"]],
+    not_match = [["orca", "gc", "--plan"], ["orca", "recover"]],
+)
+
+# Docker's own deletions: Orca's plan, which the user runs, replaces them.
+prefix_rule(
+    pattern = ["docker", ["system", "image", "container", "volume", "builder", "buildx", "network"], "prune"],
+    decision = "forbidden",
+    justification = "use orca gc --plan; the user runs the deletion",
+    match = [["docker", "system", "prune", "-af"], ["docker", "builder", "prune"]],
+)
+
+prefix_rule(
+    pattern = ["docker", ["rm", "rmi"]],
+    decision = "forbidden",
+    justification = "use orca gc --plan; the user runs the deletion",
+    match = [["docker", "rm", "-f", "c1"], ["docker", "rmi", "img"]],
+)
+
+prefix_rule(
+    pattern = ["docker", ["container", "image", "volume"], "rm"],
+    decision = "forbidden",
+    justification = "use orca gc --plan; the user runs the deletion",
+    match = [["docker", "volume", "rm", "v1"]],
+    not_match = [["docker", "volume", "ls"]],
+)

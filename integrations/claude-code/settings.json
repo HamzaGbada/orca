@@ -1,0 +1,33 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(orca version *)",
+      "Bash(orca info *)",
+      "Bash(orca metrics *)",
+      "Bash(orca report *)",
+      "Bash(orca plan *)",
+      "Bash(orca explain *)"
+    ],
+    "ask": [
+      "Bash(orca gc *)"
+    ],
+    "deny": [
+      "Bash(orca gc --execute*)",
+      "Bash(orca gc -execute*)",
+      "Bash(orca gc --interactive*)",
+      "Bash(orca gc -interactive*)",
+      "Bash(docker system prune *)",
+      "Bash(docker image prune *)",
+      "Bash(docker container prune *)",
+      "Bash(docker volume prune *)",
+      "Bash(docker builder prune *)",
+      "Bash(docker buildx prune *)",
+      "Bash(docker network prune *)",
+      "Bash(docker rm *)",
+      "Bash(docker container rm *)",
+      "Bash(docker rmi *)",
+      "Bash(docker image rm *)",
+      "Bash(docker volume rm *)"
+    ]
+  }
+}

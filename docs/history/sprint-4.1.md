@@ -183,3 +183,105 @@ of each type and class.
 
 - Step 108.3: the enforcement rules for Claude Code and Codex, and the
   AGENTS.md fallback.
+
+---
+
+## Part 3: harness enforcement (step 108.3) (2026-12-31)
+
+### Checked against the current documentation
+
+- **Claude Code** (code.claude.com/docs: permissions, settings, skills,
+  plugins reference): `Bash(x *)` matches `x` and `x …`, also the bare
+  command; `Bash(x*)` any text after `x`; no `*` the exact command. Deny,
+  then ask, then allow, the first match wins, and a deny at any level
+  can't be allowed elsewhere. Compound commands are split; a deny or ask
+  matching any part applies. Deny and ask apply at once, a project's
+  allow only once the folder is trusted. Skills in `~/.claude/skills/` or
+  `.claude/skills/`; unknown frontmatter fields are ignored. No documented
+  way for a plugin to ship permission rules: the snippet is copied into
+  settings. The docs say deny rules are "not a security boundary".
+- **Codex** (OpenAI's Codex docs: rules, skills, AGENTS.md, sandboxing,
+  config reference): `.rules` files (Starlark) in `~/.codex/rules/` or a
+  trusted project's `.codex/rules/`; `prefix_rule(pattern, decision,
+  justification, match, not_match)`, decisions `allow`, `prompt`,
+  `forbidden`, the strictest wins; experimental; they apply to commands
+  run outside the sandbox. `bash -lc` chains are split unless they hold
+  `$(…)`, wildcards, redirections or assignments. Skills in
+  `.agents/skills/` (cwd up to the repo root) or `~/.agents/skills/`.
+  Not documented: the Docker socket in the sandbox, so it was tested.
+
+### Tested on this machine (read-only)
+
+- **Codex 0.166.0's sandbox blocks the Docker socket**: `codex sandbox`
+  running `orca info` gets "permission denied" in the default,
+  `read-only` and `workspace-write` modes, and reaches Docker only with
+  `sandbox_workspace_write.network_access=true`. So orca runs outside the
+  sandbox, where the rules apply; with network access on it would run
+  inside, where they don't. The README says not to turn it on for Orca.
+- **`codex execpolicy check`** on `orca.rules`, 31 commands: `forbidden`
+  for `orca gc --execute`/`-execute`/`--interactive` and all 12 Docker
+  deletions; `prompt` for `orca gc --plan`, `orca gc -execute=…` and
+  `orca gc --set … --execute …`; `allow` for the six read-only commands
+  and `orca plan diff`; no rule for `orca recover`, `orca daemon`,
+  `docker ps`, `docker images`, `docker volume ls`, `docker system df`,
+  `docker compose down -v`. A rules file whose `not_match` example
+  matches fails to load: the examples guard the file.
+- **orca accepts the flags in any order and `-execute=…`** (Go's flag
+  package), not global flags before the command: a prefix rule can't
+  catch every form of `--execute`, hence the ask/prompt on all of
+  `orca gc`.
+
+### Decisions (asked before implementing)
+
+- **Deny the direct forms, ask for every other `orca gc`**: `orca gc
+  --plan` asks once per plan; a reordered `--execute` can't run unseen.
+- **Allow the read-only commands** (`version`, `info`, `metrics`,
+  `report`, `plan`, `explain`), checked to have no writing flag.
+- **Every Docker rm/prune form**: the plan's 9, plus `docker rm`,
+  `docker container rm`, `docker image rm`, `docker buildx prune`,
+  `docker network prune`. Not `docker compose down` (everyday use; its
+  `-v` is a stated limit).
+- **The skill asks to run outside the sandbox** on "permission denied" at
+  the socket, and never changes the sandbox settings.
+
+### Implemented
+
+- `integrations/claude-code/settings.json`: allow, ask, deny.
+- `integrations/codex/orca.rules`: six rules with `match`/`not_match`
+  examples.
+- `integrations/agents-md/AGENTS.snippet.md`: the workflow and the rules
+  in 24 lines.
+- `integrations/README.md`: the four layers, installing per harness,
+  Codex's sandbox and the socket, the limits.
+- `SKILL.md`: the 12 Docker deletion commands; the sandbox line in step 1.
+- `tests/agent_rules_test.go`: `claudeDecision` and `codexDecision`
+  reimplement each harness's documented matching; `TestAgentRules` checks
+  both files against the same commands (the direct forms blocked, every
+  other `orca gc` asks or is blocked, every read-only command the skill
+  names runs, each Docker deletion the skill forbids blocked, Docker reads
+  untouched) and that the snippet forbids what the skill forbids.
+  `skillFiles` (in `skill_test.go`) adds the snippet to the skill tests,
+  so its commands are checked against the CLI and its output budget too.
+
+### Tests
+
+- Planted mistakes, 18 cases, 17 caught: in the Claude Code file (a
+  missing deny, `orca gc` allowed instead of asked, `orca plan` not
+  allowed, `Bash(orca *)` allowed, an over-broad `docker system *` deny, an
+  exact-only `docker rm`), the Codex file (no `-execute`, `prompt` turned
+  `allow`, no `buildx`, `recover` allowed, no `rmi`), the skill forbidding
+  more than the rules, the snippet dropping `docker rmi`, and the
+  matchers (ask before deny, the bare command not matched, a command
+  shorter than a pattern, caught once `docker system` was added). The
+  survivor: Codex's matcher taking the first matching rule instead of the
+  strictest gives the same decisions on this file, whose forbidden rules
+  come first; the strictest-wins matcher follows the docs.
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...`. No production code changed: the integration
+  suite was not rerun.
+- Not tested here: Claude Code applying the snippet in a session, and
+  Codex applying the rules in one. Both are step 108.4.
+
+### Next
+
+- Step 108.4: throwaway-daemon scenarios run in Claude Code and Codex.

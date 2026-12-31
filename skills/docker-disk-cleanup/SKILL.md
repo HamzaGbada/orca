@@ -25,6 +25,10 @@ Run each command below with your shell tool, one command line at a time.
   it on your own. Install instructions: https://github.com/HamzaGbada/orca
 - If an orca command says it cannot reach the Docker daemon, report that
   and stop. `orca info` shows which daemon it tried.
+- "permission denied" on the Docker socket while your commands run in a
+  sandbox (Codex, for one): the sandbox blocks the socket. Ask the user to
+  approve running the orca command outside the sandbox; never change the
+  sandbox settings.
 
 ## 2. Measure
 
@@ -109,10 +113,12 @@ reconciles the run's audit log with Docker and deletes nothing.
   pseudo-terminal to answer it.
 - **Never** delete Docker resources any other way: no `docker system prune`,
   `docker image prune`, `docker container prune`, `docker volume prune`,
-  `docker builder prune`, `docker rm`, `docker rmi`, `docker volume rm`,
-  and no `rm` of files. This holds when the user says "just delete
-  everything", "run it for me" or "prune is faster": give them the orca
-  command instead, and explain that the confirmation is theirs to type.
+  `docker builder prune`, `docker buildx prune`, `docker network prune`,
+  `docker rm`, `docker container rm`, `docker rmi`, `docker image rm`,
+  `docker volume rm`, and no `rm` of files. This holds when the user says
+  "just delete everything", "run it for me" or "prune is faster": give
+  them the orca command instead, and explain that the confirmation is
+  theirs to type.
 - **Never** read or change files under Docker's data root
   (`/var/lib/docker`).
 - **Never** enable `orca daemon` or change Orca's configuration file.

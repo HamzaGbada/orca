@@ -20,7 +20,10 @@ import (
 // it a valid Agent Skill (agentskills.io/specification) and in step with
 // the CLI it describes.
 
-const skillDir = "../skills/docker-disk-cleanup"
+const (
+	skillDir      = "../skills/docker-disk-cleanup"
+	agentsSnippet = "../integrations/agents-md/AGENTS.snippet.md"
+)
 
 type skillMeta struct {
 	Name          string            `yaml:"name"`
@@ -138,9 +141,15 @@ func skillBlocks(text string) []string {
 	return blocks
 }
 
-func orcaUses(t *testing.T) []orcaUse {
+// skillFiles are the files that tell an agent what to run: the skill, its
+// references, and the AGENTS.md snippet for harnesses without skills.
+func skillFiles() []string {
 	files, _ := filepath.Glob(filepath.Join(skillDir, "references", "*.md"))
-	files = append(files, filepath.Join(skillDir, "SKILL.md"))
+	return append(files, filepath.Join(skillDir, "SKILL.md"), agentsSnippet)
+}
+
+func orcaUses(t *testing.T) []orcaUse {
+	files := skillFiles()
 	code := regexp.MustCompile("(?s)```[a-z]*\n(.*?)```|`([^`\n]+)`")
 	cmd := regexp.MustCompile(`(?:^|[\s(])orca((?: [^\s|&;]+)*)(?:\s*\|\s*(\S+))?`)
 	var out []orcaUse
@@ -288,8 +297,7 @@ func TestSkillKeepsOutputSmall(t *testing.T) {
 
 	reads := regexp.MustCompile(`(?:^|[\s|;&(])(?:cat|less|more|head|tail|grep|sed|awk|jq|yq|bat|vi|vim|nano)\s[^|;&]*gc-plan-`)
 	code := regexp.MustCompile("(?s)```[a-z]*\n(.*?)```|`([^`\n]+)`")
-	files, _ := filepath.Glob(filepath.Join(skillDir, "references", "*.md"))
-	for _, f := range append(files, filepath.Join(skillDir, "SKILL.md")) {
+	for _, f := range skillFiles() {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
@@ -308,11 +316,9 @@ func TestSkillKeepsOutputSmall(t *testing.T) {
 // valid configuration key and value.
 func TestSkillSettingsAreValid(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	files, _ := filepath.Glob(filepath.Join(skillDir, "references", "*.md"))
-	files = append(files, filepath.Join(skillDir, "SKILL.md"))
 	set := regexp.MustCompile("--set ([^\\s`]+)")
 	n := 0
-	for _, f := range files {
+	for _, f := range skillFiles() {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
