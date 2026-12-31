@@ -85,6 +85,15 @@ change CLI output and JSON fields.
   regularly (3 uses or more, every `E` ≤ `gc.heat.cold`) at least WARM
   until `2E` after its last use (`used every ~7 days (4 uses recorded),
   next use due`). Both can only delay a deletion.
+- **Agent skill `docker-disk-cleanup`** (`skills/docker-disk-cleanup/`):
+  an [Agent Skills](https://agentskills.io) skill for coding agents
+  (Claude Code, Codex and others reading the format), for Orca 0.5.0 or
+  later. The agent measures (`orca metrics --json`,
+  `orca report --summary`), writes the plan in a temporary directory,
+  explains it, and gives the person the `orca gc --execute` command for
+  their own terminal; it never deletes. Two references: the commands and
+  their output sizes, and how to read a plan. Tests keep it a valid skill
+  and in step with the CLI (commands, flags, `--set` keys).
 - **Sprint 4 gate**: `docs/sprint-4-dod.md` checks the Sprint 4
   Definition of Done item by item, and tests show that no Sprint 4
   refinement or setting lets a deletion past classification or policy.
