@@ -592,6 +592,22 @@ install from the listing; the repository README and
 `integrations/README.md` keep the commands. If this version is refused
 too, appeal.
 
+Refused again on `678c440`; this time the version's details named the
+file: "Contains a download-and-run command (.claude-plugin/icon.png)".
+The icon (made with ChatGPT's image generator) carried a 21,881-byte
+`caBX` chunk: a C2PA content-credentials manifest (CBOR), whose printable
+text holds `curlx$self#jumbf=…` (the CBOR key `url` after a `c` byte),
+`https://` certificate and OCSP addresses and an embedded SVG. The
+directory screens an image's printable text, and `curl` plus URLs read as
+a download-and-run command. Fixed: the plugin's icon keeps only its
+IHDR, IDAT and IEND chunks (pixels identical, checked with Pillow;
+579,979 bytes); the user's original file is unchanged. The "needs a
+person's approval" finding is probably this same match. The earlier two
+changes (the skill's install wording, the README's install commands)
+stay: they were guesses, but both read better. Lesson: a version's
+details page (the Versions tab) names the file behind each finding; the
+summary page doesn't.
+
 ### Next
 
 - Step 108.6: disk warning hook.
