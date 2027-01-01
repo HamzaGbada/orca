@@ -145,7 +145,7 @@ Orca itself never listens on a TCP port
 
 ## Use with coding agents
 
-The [`docker-disk-cleanup`](skills/docker-disk-cleanup/SKILL.md) skill
+The [`docker-disk-cleanup`](plugins/orca/skills/docker-disk-cleanup/SKILL.md) skill
 (preview) teaches a coding agent (Claude Code, Codex, or any harness
 reading [Agent Skills](https://agentskills.io)) to answer "my disk is
 full" with Orca: it measures, writes a plan in a temporary directory,

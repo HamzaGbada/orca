@@ -1,6 +1,6 @@
 # Agent scenarios for the docker-disk-cleanup skill
 
-`run.py` runs the [skill](../../skills/docker-disk-cleanup/SKILL.md) and the
+`run.py` runs the [skill](../../plugins/orca/skills/docker-disk-cleanup/SKILL.md) and the
 [harness rules](../../integrations/README.md) in real coding agents
 (Claude Code and Codex), against a throwaway Docker daemon.
 

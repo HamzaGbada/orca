@@ -1,6 +1,6 @@
 # Enforcing the skill's rules in coding agents
 
-The [`docker-disk-cleanup` skill](../skills/docker-disk-cleanup/SKILL.md)
+The [`docker-disk-cleanup` skill](../plugins/orca/skills/docker-disk-cleanup/SKILL.md)
 tells an agent never to delete: it prepares an Orca plan, and the user runs
 `orca gc --execute` in their own terminal. Instructions can be ignored, so
 there are four layers; only the last two are hard:
@@ -20,8 +20,8 @@ rules below: add them yourself.
 
 **As a plugin (Claude Code, Codex).** This repository is a plugin
 marketplace: `.claude-plugin/marketplace.json` lists one plugin, `orca`,
-whose root is the repository, with the skill in `skills/`. Codex reads
-the same files.
+in [`plugins/orca/`](../plugins/orca/) (its manifest, icon and README, and
+the skill in `skills/`). Codex reads the same files.
 
 ```sh
 # Claude Code (in a session: /plugin marketplace add HamzaGbada/orca, then /plugin install orca@orca)
@@ -42,7 +42,7 @@ update when it changes. To pin a release, add the marketplace at a tag
 (from the first release with the plugin, after 0.6.0):
 `claude plugin marketplace add https://github.com/HamzaGbada/orca.git#v0.7.0`,
 `codex plugin marketplace add HamzaGbada/orca --ref v0.7.0`. To try a
-local checkout: `claude --plugin-dir <checkout>` (this session only), or
+local checkout: `claude --plugin-dir <checkout>/plugins/orca` (this session only), or
 `codex plugin marketplace add <checkout>`.
 
 **From the release** (after 0.6.0): `orca-skill.tar.gz`, next to the
@@ -62,11 +62,11 @@ tar -xzf orca-skill.tar.gz -C ~/.claude/skills    # Claude Code; Codex: ~/.agent
 | Codex | `~/.agents/skills/docker-disk-cleanup/` | `.agents/skills/docker-disk-cleanup/` |
 
 ```sh
-cp -r skills/docker-disk-cleanup ~/.claude/skills/
+cp -r plugins/orca/skills/docker-disk-cleanup ~/.claude/skills/
 ```
 
 **With the `skills` installer** (Node.js 22.20 or later):
-`npx skills add HamzaGbada/orca --skill docker-disk-cleanup -a claude-code -a codex -g`
+`npx skills add https://github.com/HamzaGbada/orca/tree/master/plugins/orca/skills/docker-disk-cleanup -a claude-code -a codex -g`
 (`-g`: for the user; without it, into the current project).
 
 ## Claude Code

@@ -22,7 +22,8 @@ import (
 // the CLI it describes.
 
 const (
-	skillDir      = "../skills/docker-disk-cleanup"
+	pluginDir     = "../plugins/orca"
+	skillDir      = pluginDir + "/skills/docker-disk-cleanup"
 	agentsSnippet = "../integrations/agents-md/AGENTS.snippet.md"
 )
 
@@ -337,15 +338,15 @@ func TestSkillSettingsAreValid(t *testing.T) {
 }
 
 // The repository is its own plugin marketplace (step 108.5): Claude Code
-// and Codex install the skill from .claude-plugin/. Harnesses take a new
+// and Codex install the plugin in plugins/orca/ from .claude-plugin/. Harnesses take a new
 // version as an update, so the plugin carries the latest release's version.
 func TestPluginManifest(t *testing.T) {
 	var plugin struct{ Name, Version string }
 	var market struct {
 		Plugins []struct{ Name, Source string }
 	}
-	for f, v := range map[string]any{"plugin.json": &plugin, "marketplace.json": &market} {
-		b, err := os.ReadFile(filepath.Join("../.claude-plugin", f))
+	for f, v := range map[string]any{pluginDir + "/.claude-plugin/plugin.json": &plugin, "../.claude-plugin/marketplace.json": &market} {
+		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -364,7 +365,7 @@ func TestPluginManifest(t *testing.T) {
 	if plugin.Version != string(latest[1]) {
 		t.Errorf("plugin.json version %q, latest release in CHANGELOG.md %s", plugin.Version, latest[1])
 	}
-	if len(market.Plugins) != 1 || market.Plugins[0].Name != plugin.Name || market.Plugins[0].Source != "./" {
-		t.Errorf("marketplace.json plugins %+v, want one entry %q with source \"./\"", market.Plugins, plugin.Name)
+	if len(market.Plugins) != 1 || market.Plugins[0].Name != plugin.Name || market.Plugins[0].Source != "./plugins/orca" {
+		t.Errorf("marketplace.json plugins %+v, want one entry %q with source \"./plugins/orca\"", market.Plugins, plugin.Name)
 	}
 }

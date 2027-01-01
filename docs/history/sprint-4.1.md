@@ -492,6 +492,54 @@ host. Leftovers after the runs: 0 containers, 0 volumes, 0 images named
   another plugin name, a new release heading in CHANGELOG.md: each fails
   the test.
 
+## Part 6: the plugin in its own folder, for the plugin directory (2027-01-01)
+
+Asked by the user after the first install from GitHub worked: move the
+plugin into `plugins/orca/`, with their logo as the icon.
+
+### Why
+
+- With the repository as the plugin, a plugin install copied the whole
+  repository, and Anthropic's plugin directory would have scanned it all:
+  its guide limits files other than images to 256 KiB, and
+  `internal/modules/graph/assets/vis-network.min.js` is 652 KB.
+- `claude plugin validate --profile directory --strict` failed on the
+  missing icon.
+
+### Implemented
+
+- `plugins/orca/.claude-plugin/plugin.json` (moved from the root's
+  `.claude-plugin/`, `icon: ./.claude-plugin/icon.png` added),
+  `plugins/orca/.claude-plugin/icon.png` (the user's logo: PNG, 1254×1254,
+  RGBA with a transparent background, 588 KB: within 512 to 2048 px and
+  2 MB), `plugins/orca/README.md` (the listing's text: what the skill does
+  and never does, requirements, install), and the skill moved from
+  `skills/docker-disk-cleanup/` to
+  `plugins/orca/skills/docker-disk-cleanup/`.
+- `.claude-plugin/marketplace.json` stays at the root (where
+  `marketplace add HamzaGbada/orca` looks), `source: "./plugins/orca"`.
+- Paths updated: `tests/skill_test.go` (`pluginDir`, `skillDir`,
+  `TestPluginManifest`), `tests/agents/run.py`, `.goreleaser.yaml`, README,
+  `integrations/README.md` (the copy command, `--plugin-dir`, and
+  `npx skills` with the folder's URL), `docs/quick-start.md`,
+  `tests/agents/README.md`, CHANGELOG (`### Changed`: the new path).
+  Earlier history entries keep the path they had.
+
+### Tested
+
+- `claude plugin validate --strict .` and
+  `claude plugin validate --profile directory --strict plugins/orca`: both
+  pass, nothing to report.
+- Throwaway `CLAUDE_CONFIG_DIR` and `CODEX_HOME`: both install the plugin
+  from the checkout, and each cache holds exactly six files (README,
+  icon, manifest, the skill and its two references); Codex's
+  `debug prompt-input` lists `orca:docker-disk-cleanup`.
+- GoReleaser snapshot: `orca-skill.tar.gz` equals the moved folder.
+- `TestPluginManifest` mutants (source `./`, version 0.5.0) fail it;
+  gofmt, vet, `go test -race ./...` (28 packages).
+- Not tested: `npx skills` with the folder URL (it would fetch and run the
+  installer from npm).
+
 ### Next
 
 - Step 108.6: disk warning hook.

@@ -185,7 +185,7 @@ there first.
 
 ## 6. With a coding agent
 
-The [skill](../skills/docker-disk-cleanup/SKILL.md) (preview) makes a
+The [skill](../plugins/orca/skills/docker-disk-cleanup/SKILL.md) (preview) makes a
 coding agent answer Docker disk questions with Orca and hand the deletion
 to you. Install it as a plugin (other ways:
 [integrations/README.md](../integrations/README.md)):
