@@ -17,6 +17,7 @@ Users' side: [install.md](install.md).
  │   │               build   linux/darwin × amd64/arm64, CGO off,   │
  │   │                       -trimpath, version+commit stamped      │
  │   │               archive orca_<os>_<arch>.tar.gz                │
+ │   │                       orca-skill.tar.gz (the agent skill)    │
  │   │               sum     checksums.txt (SHA-256)                │
  │   │               sign    cosign keyless → checksums.txt.sigstore.json │
  │   │               publish GitHub Release + changelog             │
@@ -107,8 +108,11 @@ shellcheck -s sh install.sh
 goreleaser release --snapshot --clean --skip=sign  # optional local dry run into ./dist
 ```
 
-1. **CHANGELOG.md:** change `## [0.1.0] - Unreleased` to today's date and
-   commit (`docs: release v0.1.0`).
+1. **CHANGELOG.md:** change `## [0.1.0] - Unreleased` to today's date,
+   set `"version"` in `.claude-plugin/plugin.json` to the same version
+   (Claude Code and Codex install a plugin update when it changes;
+   `TestPluginManifest` fails until it matches), and commit
+   (`docs: release v0.1.0`).
 2. **Choose the version** ([SemVer](https://semver.org/)). Before 1.0, bump
    the minor version for new features or output changes, and the patch
    version for fixes. A suffix (`v0.2.0-rc.1`) publishes a **pre-release**,

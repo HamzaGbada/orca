@@ -42,6 +42,18 @@ archives:
         dst: LICENSE-vis-network
     builds_info:
       mtime: "{{ .CommitDate }}"
+  # The agent skill alone, no binary: extracts to docker-disk-cleanup/, so
+  # `tar -xzf orca-skill.tar.gz -C ~/.claude/skills` (or ~/.agents/skills)
+  # installs the skill of this release. See integrations/README.md.
+  - id: skill
+    meta: true
+    name_template: "{{ .ProjectName }}-skill"
+    formats: [tar.gz]
+    files:
+      - src: skills/docker-disk-cleanup/*
+        dst: docker-disk-cleanup
+        info:
+          mtime: "{{ .CommitDate }}"
 
 checksum:
   name_template: checksums.txt

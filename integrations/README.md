@@ -12,6 +12,63 @@ there are four layers; only the last two are hard:
 | The harness's rules (this folder) | the agent's shell running a denied command | the person installs them; they match command text (see Limits) |
 | Orca's execution rules | deleting what isn't SAFE now, unaudited, or from a stale or foreign plan | none: always on |
 
+## Installing the skill
+
+The skill needs the `orca` binary on the agent's `PATH`
+([install.md](../docs/install.md)). None of these installs the harness
+rules below: add them yourself.
+
+**As a plugin (Claude Code, Codex).** This repository is a plugin
+marketplace: `.claude-plugin/marketplace.json` lists one plugin, `orca`,
+whose root is the repository, with the skill in `skills/`. Codex reads
+the same files.
+
+```sh
+# Claude Code (in a session: /plugin marketplace add HamzaGbada/orca, then /plugin install orca@orca)
+claude plugin marketplace add HamzaGbada/orca
+claude plugin install orca@orca              # --scope project to share it through the repository
+claude plugin marketplace update orca        # later: fetch a new version
+
+# Codex
+codex plugin marketplace add HamzaGbada/orca
+codex plugin add orca@orca
+codex plugin marketplace upgrade orca        # later: fetch a new version
+```
+
+The skill is then `orca:docker-disk-cleanup` (`/orca:docker-disk-cleanup`
+in Claude Code); both also pick it up from its description. The plugin's
+version is the Orca release whose skill it carries: a harness installs an
+update when it changes. To pin a release, add the marketplace at a tag
+(from the first release with the plugin, after 0.6.0):
+`claude plugin marketplace add https://github.com/HamzaGbada/orca.git#v0.7.0`,
+`codex plugin marketplace add HamzaGbada/orca --ref v0.7.0`. To try a
+local checkout: `claude --plugin-dir <checkout>` (this session only), or
+`codex plugin marketplace add <checkout>`.
+
+**From the release** (after 0.6.0): `orca-skill.tar.gz`, next to the
+binaries and covered by the signed `checksums.txt`, unpacks to
+`docker-disk-cleanup/`:
+
+```sh
+curl -fsSLO https://github.com/HamzaGbada/orca/releases/latest/download/orca-skill.tar.gz
+tar -xzf orca-skill.tar.gz -C ~/.claude/skills    # Claude Code; Codex: ~/.agents/skills
+```
+
+**By copying** the folder of a checkout:
+
+| Harness | Every project | One project |
+|---|---|---|
+| Claude Code | `~/.claude/skills/docker-disk-cleanup/` | `.claude/skills/docker-disk-cleanup/` |
+| Codex | `~/.agents/skills/docker-disk-cleanup/` | `.agents/skills/docker-disk-cleanup/` |
+
+```sh
+cp -r skills/docker-disk-cleanup ~/.claude/skills/
+```
+
+**With the `skills` installer** (Node.js 22.20 or later):
+`npx skills add HamzaGbada/orca --skill docker-disk-cleanup -a claude-code -a codex -g`
+(`-g`: for the user; without it, into the current project).
+
 ## Claude Code
 
 Add the entries of [`claude-code/settings.json`](claude-code/settings.json)
@@ -34,9 +91,6 @@ Tested in Claude Code 2.1.358 sessions (`tests/agents/`): with
 Deny and ask rules apply at once; allow rules in a project's settings
 apply once the folder is trusted. In a compound command (`a && b`, `|`)
 each part is checked, and a deny matching any part blocks the line.
-
-Install the skill in `~/.claude/skills/docker-disk-cleanup/` or a
-project's `.claude/skills/docker-disk-cleanup/`.
 
 ## Codex
 
@@ -69,9 +123,6 @@ for every other `orca gc`, `allow` for the read-only orca commands.
   strictest decision; a line with `$(…)`, wildcards or redirections is
   matched whole, as `bash -lc …`: no rule matches it, and Codex's approval
   policy decides.
-
-Install the skill in `~/.agents/skills/docker-disk-cleanup/` or a
-repository's `.agents/skills/docker-disk-cleanup/`.
 
 ## Other harnesses
 

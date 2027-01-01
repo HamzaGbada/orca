@@ -68,7 +68,7 @@ func TestDaemonControl(t *testing.T) {
 		}
 		return s, err
 	}
-	next := time.Date(2027, 1, 1, 3, 0, 0, 0, time.Local)
+	next := time.Date(time.Now().Year()+1, 1, 1, 3, 0, 0, 0, time.Local) // always ahead
 	old := schedule
 	t.Cleanup(func() { schedule = old })
 	schedule = func(ctx context.Context, _ scheduler.Config, _ func() time.Time, _ func(context.Context, time.Duration, <-chan struct{}) scheduler.Nap,
@@ -78,7 +78,7 @@ func TestDaemonControl(t *testing.T) {
 		code, out, errOut := runCLI(t, client(sock, &opts), "daemon", "status")
 		for _, want := range []string{"ORCA DAEMON: running since ", fmt.Sprintf("pid %d, version %s\n", os.Getpid(), Version),
 			"Schedule:    daily at 03:00, safety level 1\n", "Limits:      100 objects, 30m per cycle\n",
-			"Next GC:     2027-01-01 03:00 (in ", "Now:         idle\n", "Cycles:      0 since start\n", "Socket:      " + string(sock) + "\n"} {
+			"Next GC:     " + next.Format("2006-01-02 15:04") + " (in ", "Now:         idle\n", "Cycles:      0 since start\n", "Socket:      " + string(sock) + "\n"} {
 			if code != exitOK || !strings.Contains(out, want) {
 				t.Errorf("status: exit %d, missing %q in\n%s%s", code, want, out, errOut)
 			}

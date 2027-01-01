@@ -143,6 +143,25 @@ collector or any script can read the file if you already have such tools;
 Orca itself never listens on a TCP port
 ([gc-planning.md §13](docs/gc-planning.md#13-metrics)).
 
+## Use with coding agents
+
+The [`docker-disk-cleanup`](skills/docker-disk-cleanup/SKILL.md) skill
+(preview) teaches a coding agent (Claude Code, Codex, or any harness
+reading [Agent Skills](https://agentskills.io)) to answer "my disk is
+full" with Orca: it measures, writes a plan in a temporary directory,
+explains it, and gives you the `orca gc --execute` command to run in your
+own terminal. It never deletes, and never uses `docker … prune`,
+`docker rm` or `docker rmi`.
+
+```sh
+claude plugin marketplace add HamzaGbada/orca && claude plugin install orca@orca   # Claude Code
+codex plugin marketplace add HamzaGbada/orca && codex plugin add orca@orca         # Codex
+```
+
+Other ways to install (copy, release asset, `npx skills`) and the
+permission rules that block deletions in the harness:
+[`integrations/README.md`](integrations/README.md).
+
 ## Configuration
 
 Optional YAML file: `--config <file>`, else `$XDG_CONFIG_HOME/orca/config.yaml`
@@ -230,7 +249,9 @@ the removal calls (`tests/architecture_test.go`,
 
 ## Documentation
 
+- [`docs/quick-start.md`](docs/quick-start.md): try Orca on your machine, a throwaway daemon and a remote server
 - [`docs/install.md`](docs/install.md): installing, verifying, upgrading, uninstalling
+- [`integrations/README.md`](integrations/README.md): the agent skill: installing it, and the harness rules that block deletions
 - [`docs/releasing.md`](docs/releasing.md): the release pipeline (maintainers)
 - [`docs/gc-planning.md`](docs/gc-planning.md): how the GC plan is computed (roots, classes, reclaim, scoring, plan format)
 - [`docs/deletion-strategy.md`](docs/deletion-strategy.md): every deletion strategy, implemented and planned, explained in plain terms

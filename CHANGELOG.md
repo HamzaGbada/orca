@@ -7,6 +7,28 @@ change CLI output and JSON fields.
 
 ## [Unreleased]
 
+### Added
+
+- **The agent skill as a plugin** (`.claude-plugin/`): this repository is
+  a plugin marketplace with one plugin, `orca`, carrying the
+  `docker-disk-cleanup` skill. Claude Code
+  (`claude plugin marketplace add HamzaGbada/orca`,
+  `claude plugin install orca@orca`) and Codex
+  (`codex plugin marketplace add HamzaGbada/orca`,
+  `codex plugin add orca@orca`) install it from the same two files; the
+  skill is then `orca:docker-disk-cleanup`. The plugin's version is the
+  release whose skill it carries (a test keeps it equal to the latest
+  release here); neither harness installs the permission rules of
+  `integrations/` with it.
+- **Release asset `orca-skill.tar.gz`**: the skill alone, unpacking to
+  `docker-disk-cleanup/`, covered by the signed `checksums.txt`.
+- **`docs/quick-start.md`**: trying Orca on your machine read-only, a
+  deletion on a throwaway Docker-in-Docker daemon, a cleanup of your own
+  machine, a remote server over SSH, and the agent skill.
+- README: a "Use with coding agents" section; `integrations/README.md`:
+  every way to install the skill (plugin, release asset, copy,
+  `npx skills`).
+
 ## [0.6.0] - 2026-12-31
 
 ### Added

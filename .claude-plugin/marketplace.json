@@ -1,0 +1,14 @@
+{
+  "name": "orca",
+  "description": "Orca, a policy-driven Docker garbage collector, for coding agents.",
+  "owner": {
+    "name": "HamzaGbada"
+  },
+  "plugins": [
+    {
+      "name": "orca",
+      "source": "./",
+      "description": "The docker-disk-cleanup skill: plans and explains Docker cleanup with Orca, never deletes."
+    }
+  ]
+}

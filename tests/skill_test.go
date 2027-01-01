@@ -3,6 +3,7 @@ package tests
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -332,5 +333,38 @@ func TestSkillSettingsAreValid(t *testing.T) {
 	}
 	if n < 3 {
 		t.Errorf("found %d --set values, expected the skill's options", n)
+	}
+}
+
+// The repository is its own plugin marketplace (step 108.5): Claude Code
+// and Codex install the skill from .claude-plugin/. Harnesses take a new
+// version as an update, so the plugin carries the latest release's version.
+func TestPluginManifest(t *testing.T) {
+	var plugin struct{ Name, Version string }
+	var market struct {
+		Plugins []struct{ Name, Source string }
+	}
+	for f, v := range map[string]any{"plugin.json": &plugin, "marketplace.json": &market} {
+		b, err := os.ReadFile(filepath.Join("../.claude-plugin", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(b, v); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+	}
+	changelog, err := os.ReadFile("../CHANGELOG.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest := regexp.MustCompile(`(?m)^## \[(\d+\.\d+\.\d+)\]`).FindSubmatch(changelog)
+	if latest == nil {
+		t.Fatal("no released version in CHANGELOG.md")
+	}
+	if plugin.Version != string(latest[1]) {
+		t.Errorf("plugin.json version %q, latest release in CHANGELOG.md %s", plugin.Version, latest[1])
+	}
+	if len(market.Plugins) != 1 || market.Plugins[0].Name != plugin.Name || market.Plugins[0].Source != "./" {
+		t.Errorf("marketplace.json plugins %+v, want one entry %q with source \"./\"", market.Plugins, plugin.Name)
 	}
 }

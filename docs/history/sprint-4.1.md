@@ -389,3 +389,109 @@ host. Leftovers after the runs: 0 containers, 0 volumes, 0 images named
 
 - Step 108.5: packaging (README section, Claude Code plugin manifest,
   release tarball).
+
+## Part 5: packaging (step 108.5) (2027-01-01)
+
+### Decisions (asked before implementing)
+
+- Both plugins, Claude Code and Codex, each installed once in a throwaway
+  configuration folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), never the
+  user's `~/.claude` or `~/.codex`.
+- The release asset: yes, `orca-skill.tar.gz` (versionless name, like the
+  binaries).
+- The quick guide in the repository: `docs/quick-start.md`, no host names.
+- The changelog: `[Unreleased]` lists this step; `[0.6.0]` stays what was
+  released (its skill entry already says "preview, not yet packaged").
+
+### Implemented
+
+- `.claude-plugin/plugin.json` (name `orca`, version `0.6.0`: the skill is
+  the one released in 0.6.0) and `.claude-plugin/marketplace.json`
+  (marketplace `orca`, one plugin with `source: "./"`: the repository root
+  is the plugin; the skill is found in `skills/` without a `skills`
+  field). Plugin name `orca`: the skill is `orca:docker-disk-cleanup`.
+- No Codex-specific file. Codex 0.166.0 reads `.claude-plugin/marketplace.json`
+  and `.claude-plugin/plugin.json` as they are (OpenAI's build page lists
+  the first as a legacy-compatible location). Tested, not inferred.
+- `.goreleaser.yaml`: a second archive, `id: skill`, `meta: true` (no
+  binary), `files: skills/docker-disk-cleanup/*` with
+  `dst: docker-disk-cleanup`, the commit date as file time. In
+  `checksums.txt`, so signed with the rest.
+- `tests/skill_test.go` `TestPluginManifest`: plugin.json's version equals
+  the latest released version in CHANGELOG.md; marketplace.json has one
+  plugin, the same name, `source: "./"`.
+- `docs/releasing.md`: set the plugin version at release time; the
+  pipeline diagram lists `orca-skill.tar.gz`.
+- `integrations/README.md`: an "Installing the skill" section (plugin,
+  release asset, copy, `npx skills`; pinning a tag; trying a checkout);
+  the per-harness "install the skill in …" lines moved there.
+- README: a "Use with coding agents" section; quick-start and
+  integrations links under Documentation.
+- `docs/quick-start.md`: install; read-only tour; a deletion on a
+  throwaway Docker-in-Docker daemon with a 1-minute configuration and its
+  own history directory; your own machine; a remote server over SSH and
+  on the server; the agent skill.
+
+### Tested on this machine
+
+- `claude plugin validate --strict .`: passes (after adding `version` and a
+  marketplace `description`; the plugin-directory icon warning doesn't
+  change the result).
+- Claude Code 2.1.358, `CLAUDE_CONFIG_DIR` in the scratchpad:
+  `claude plugin marketplace add <checkout>`, `claude plugin install
+  orca@orca`: installed, version 0.6.0, `skills/docker-disk-cleanup/SKILL.md`
+  in the plugin cache. A local path copies the whole folder, ignored files
+  included; from GitHub only the tracked files (about 3 MB).
+- Codex 0.166.0, `CODEX_HOME` in the scratchpad: `codex plugin marketplace
+  add <checkout>`, `codex plugin add orca@orca`: "installed, enabled
+  0.6.0"; `codex debug prompt-input` lists
+  `orca:docker-disk-cleanup` among the skills the model sees.
+- `https://github.com/HamzaGbada/orca.git#v0.6.0` (Claude Code) and
+  `--ref v0.6.0` (Codex) are accepted and fetched; both then report no
+  manifest, as v0.6.0 has none. Installing from GitHub works once the
+  files are on `master`.
+- GoReleaser (latest v2, downloaded into the scratchpad, checksum
+  verified): `goreleaser check` passes; a snapshot built
+  `orca-skill.tar.gz` (3.6 KB) whose contents equal
+  `skills/docker-disk-cleanup/`; the binary archives are unchanged. A
+  first glob `skills/docker-disk-cleanup/**/*` matched only the
+  references (and flattened them): `*` is what works.
+- The quick start's deletion on Docker-in-Docker (`docker:dind`, Docker
+  29.10.2), with `orca-it-` names: after a minute, the stopped container
+  and the build cache SAFE, the images REVIEW ("origin unknown
+  (containerd image store)"), the volume SKIPPED; `orca gc --plan
+  --include-review` then `--execute` with `DELETE 140.1MB`: 2 images,
+  1 container, 3 build cache entries deleted, audit log written. The
+  daemon, its volume and the `docker:dind` image removed; leftovers
+  0/0/0.
+
+### Found
+
+- The default deletion set only reaches `disk.target`: empty on a disk
+  below 65%, and always empty on a remote daemon (no disk to measure).
+  The quick start uses `--all` for the demo and `--free`/`--all` remotely.
+- `orca gc --execute` doesn't refuse an old plan; it checks each resource
+  again against Docker and the current configuration. The first draft of
+  the quick start said otherwise; corrected from `docs/gc-planning.md`
+  §11.
+- `TestDaemonControl` failed from 2027-01-01: it fixed the next run at
+  `2027-01-01 03:00`, now in the past ("due now"). Now always
+  1 January 03:00 of next year, and the expected line is formatted from
+  it. CI would have failed on the next push.
+- README's status note ("There is no automatic deletion yet") predates
+  `orca daemon`; left as it is (not this step).
+- `docs/claude-skill-proposal.md` (untracked, superseded by the guide's
+  07-a chapter) is still there: not deleted, as it has no other copy.
+
+### Checks
+
+- gofmt, `go mod tidy -diff`, vet (also `-tags integration`),
+  `go test -race ./...` (28 packages); the integration suite (217 s),
+  leftovers 0/0/0.
+- `TestPluginManifest` mutants: the plugin version 0.5.0, the source `.`,
+  another plugin name, a new release heading in CHANGELOG.md: each fails
+  the test.
+
+### Next
+
+- Step 108.6: disk warning hook.
