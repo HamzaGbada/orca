@@ -23,16 +23,11 @@ as described in
 [docs/install.md](https://github.com/HamzaGbada/orca/blob/master/docs/install.md).
 The plugin installs no software and runs no installer.
 
-## Install
+## Use
 
-```sh
-claude plugin marketplace add HamzaGbada/orca && claude plugin install orca-docker-gc@orca   # Claude Code
-codex plugin marketplace add HamzaGbada/orca && codex plugin add orca-docker-gc@orca         # Codex
-```
-
-Then ask your agent "what is using my Docker disk?" or "clean up Docker".
-Permission rules that also block deletions in the harness, and other ways
-to install:
+Ask your agent "what is using my Docker disk?" or "clean up Docker".
+Other harnesses, and optional permission rules that also block deletions
+in the harness:
 [integrations/README.md](https://github.com/HamzaGbada/orca/blob/master/integrations/README.md).
 
 ## License

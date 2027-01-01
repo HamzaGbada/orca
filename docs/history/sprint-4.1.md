@@ -582,6 +582,16 @@ and hands the user an `orca gc --execute` command that deletes Docker
 resources. If the next version is refused again, that is the case for
 an appeal.
 
+Refused again on `081960e`, same finding. Next best match: the plugin
+README showed `claude plugin marketplace add … && claude plugin install …`
+and the Codex equivalent, i.e. telling the user to add a marketplace and
+install a plugin ("have Claude or the user install another plugin"; "For
+an install command, point the user to the tool's own install
+instructions"). Removed from the plugin README: users of the directory
+install from the listing; the repository README and
+`integrations/README.md` keep the commands. If this version is refused
+too, appeal.
+
 ### Next
 
 - Step 108.6: disk warning hook.
