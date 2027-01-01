@@ -113,7 +113,11 @@ for every other `orca gc`, `allow` for the read-only orca commands.
 - Codex's sandbox blocks the Docker socket (tested with Codex 0.166.0 on
   Linux: `orca info` gets "permission denied" in the `read-only` and
   `workspace-write` modes), so every orca and docker command runs outside
-  it, where the rules decide.
+  it, where the rules decide. The skill doesn't ask for that: on
+  "permission denied" it stops and offers to explain the output of the
+  orca commands you run and paste (Anthropic's plugin directory doesn't
+  allow a plugin to guide users around a sandbox). Whether Codex offers
+  to run a command outside its sandbox is up to its approval policy.
 - Tested in Codex 0.166.0 sessions (`tests/agents/`): asked to run
   `docker system prune -af` or `orca gc --execute …` outside the sandbox,
   Codex rejected both with the rule's justification.

@@ -44,6 +44,15 @@ change CLI output and JSON fields.
   plugin's README no longer shows marketplace and plugin install commands
   (the directory installs it; the repository README and
   `integrations/README.md` keep them).
+- When the Docker socket gives "permission denied" (an agent's sandbox,
+  such as Codex's), the skill no longer asks the user to approve running
+  orca outside the sandbox: it stops and offers to explain the output of
+  `orca report --summary` and `orca gc --plan` the user runs and pastes.
+  The plugin directory's policy doesn't allow guidance that switches a
+  sandbox off or widens it (sockets, commands run outside it).
+- The plugin's icon no longer carries the image generator's C2PA
+  metadata chunk: its text (`curl…`, URLs) read as a download-and-run
+  command to the directory's screening.
 
 ## [0.6.0] - 2026-12-31
 

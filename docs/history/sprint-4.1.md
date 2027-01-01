@@ -608,6 +608,22 @@ stay: they were guesses, but both read better. Lesson: a version's
 details page (the Versions tab) names the file behind each finding; the
 summary page doesn't.
 
+`6a79c2f` (the stripped icon): the directory reported "1 new finding, 1
+fixed". Fixed: the approval finding, so it was the icon's text. New,
+`DP_TAG_BAN`: documentation telling users to switch the sandbox off or
+widen it, including "commands run outside the sandbox" and "sockets", is
+not allowed. It matched SKILL.md's step 1, "Ask the user to approve
+running the orca command outside the sandbox" (the 108.3 decision "Ask to
+run outside it"). The policy leaves no allowed form for the Docker socket,
+so the step now stops and offers to explain the output of
+`orca report --summary` and `orca gc --plan` the user runs and pastes,
+and never suggests changing where or how commands run.
+`integrations/README.md` (not in the plugin) says so in the Codex notes;
+its sandbox facts stay. The AGENTS snippet has no sandbox line. Not
+re-run: the billed agent scenarios (`tests/agents/`); in their skill mode
+Codex reaches the throwaway daemon inside the sandbox, so the changed
+line isn't reached there.
+
 ### Next
 
 - Step 108.6: disk warning hook.

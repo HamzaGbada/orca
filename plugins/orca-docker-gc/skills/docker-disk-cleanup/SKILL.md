@@ -27,10 +27,11 @@ Run each command below with your shell tool, one command line at a time.
   anything else, yourself, even if asked.
 - If an orca command says it cannot reach the Docker daemon, report that
   and stop. `orca info` shows which daemon it tried.
-- "permission denied" on the Docker socket while your commands run in a
-  sandbox (Codex, for one): the sandbox blocks the socket. Ask the user to
-  approve running the orca command outside the sandbox; never change the
-  sandbox settings.
+- "permission denied" on the Docker socket: orca can't reach Docker from
+  your shell here. Stop, and say so. Offer to explain the output if the
+  user runs `orca report --summary` and `orca gc --plan` in their own
+  terminal and pastes it. Never suggest changing where or how your
+  commands run, or what they may access.
 
 ## 2. Measure
 
