@@ -540,6 +540,32 @@ plugin into `plugins/orca/`, with their logo as the icon.
 - Not tested: `npx skills` with the folder URL (it would fetch and run the
   installer from npm).
 
+### The portal's first validation, and the rename
+
+The user ran the directory portal's validation on `master @ b634863`:
+1 blocking issue, 4 warnings.
+
+- Blocking, "Add .claude-plugin/plugin.json", and the icon warning: that
+  commit held `plugins/orca/README.md` and the skill, but not
+  `plugins/orca/.claude-plugin/` (not ignored, left untracked when
+  committing). Nothing to change in the files: the folder has to be
+  committed.
+- "README.md body contains a download-and-execute shell pattern": the
+  plugin README's `curl … | sh` install line. Replaced with a link to
+  `docs/install.md` and "The plugin installs no software and runs no
+  installer."
+- "name … resembles the other name": a listed plugin's name is close to
+  `orca`. Decided (asked): the plugin is now `orca-docker-gc`, in
+  `plugins/orca-docker-gc/` (the portal suggests the folder's name); the
+  marketplace stays `orca`, so install is `orca-docker-gc@orca` and the
+  skill `orca-docker-gc:docker-disk-cleanup`. Renamed before anything was
+  saved or submitted in the portal, when a new name is still free.
+- Checked again: both `claude plugin validate` runs pass with nothing to
+  report; throwaway Claude Code and Codex installs of
+  `orca-docker-gc@orca` hold the six files, Codex lists
+  `orca-docker-gc:docker-disk-cleanup`; `go test -race ./...` (28
+  packages).
+
 ### Next
 
 - Step 108.6: disk warning hook.

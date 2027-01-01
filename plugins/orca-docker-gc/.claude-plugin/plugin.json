@@ -1,0 +1,19 @@
+{
+  "name": "orca-docker-gc",
+  "version": "0.6.0",
+  "description": "Docker disk cleanup with Orca: the agent measures Docker's disk use, writes and explains a garbage-collection plan, and hands you the orca gc --execute command; it never deletes.",
+  "icon": "./.claude-plugin/icon.png",
+  "author": {
+    "name": "HamzaGbada",
+    "url": "https://github.com/HamzaGbada"
+  },
+  "homepage": "https://github.com/HamzaGbada/orca",
+  "repository": "https://github.com/HamzaGbada/orca",
+  "license": "Apache-2.0",
+  "keywords": [
+    "docker",
+    "disk",
+    "cleanup",
+    "garbage-collection"
+  ]
+}

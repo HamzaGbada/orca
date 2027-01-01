@@ -9,17 +9,18 @@ change CLI output and JSON fields.
 
 ### Added
 
-- **The agent skill as a plugin** (`plugins/orca/`, listed by
+- **The agent skill as a plugin** (`plugins/orca-docker-gc/`, listed by
   `.claude-plugin/marketplace.json`): this repository is a plugin
-  marketplace with one plugin, `orca`, carrying the `docker-disk-cleanup`
-  skill, with its icon and README, ready for Anthropic's plugin directory
-  (`claude plugin validate --profile directory --strict` passes). Claude Code
-  (`claude plugin marketplace add HamzaGbada/orca`,
-  `claude plugin install orca@orca`) and Codex
+  marketplace with one plugin, `orca-docker-gc`, carrying the
+  `docker-disk-cleanup` skill, with its icon and README, ready for
+  Anthropic's plugin directory
+  (`claude plugin validate --profile directory --strict` passes). Claude
+  Code (`claude plugin marketplace add HamzaGbada/orca`,
+  `claude plugin install orca-docker-gc@orca`) and Codex
   (`codex plugin marketplace add HamzaGbada/orca`,
-  `codex plugin add orca@orca`) install it from the same files; the
-  skill is then `orca:docker-disk-cleanup`. The plugin's version is the
-  release whose skill it carries (a test keeps it equal to the latest
+  `codex plugin add orca-docker-gc@orca`) install it from the same files;
+  the skill is then `orca-docker-gc:docker-disk-cleanup`. The plugin's
+  version is the release whose skill it carries (a test keeps it equal to the latest
   release here); neither harness installs the permission rules of
   `integrations/` with it.
 - **Release asset `orca-skill.tar.gz`**: the skill alone, unpacking to
@@ -34,7 +35,7 @@ change CLI output and JSON fields.
 ### Changed
 
 - The skill moved from `skills/docker-disk-cleanup/` to
-  `plugins/orca/skills/docker-disk-cleanup/`: the plugin folder holds only
+  `plugins/orca-docker-gc/skills/docker-disk-cleanup/`: the plugin folder holds only
   the plugin, not the whole repository. Copy it from the new path.
 
 ## [0.6.0] - 2026-12-31

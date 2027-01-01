@@ -17,17 +17,17 @@ long outputs short.
 
 ## Requirements
 
-The `orca` binary on the agent's `PATH`, and access to Docker:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/HamzaGbada/orca/master/install.sh | sh
-```
+The `orca` binary on the agent's `PATH`, and access to Docker. Install it
+first: a signed release binary for Linux and macOS, or from source with Go,
+as described in
+[docs/install.md](https://github.com/HamzaGbada/orca/blob/master/docs/install.md).
+The plugin installs no software and runs no installer.
 
 ## Install
 
 ```sh
-claude plugin marketplace add HamzaGbada/orca && claude plugin install orca@orca   # Claude Code
-codex plugin marketplace add HamzaGbada/orca && codex plugin add orca@orca         # Codex
+claude plugin marketplace add HamzaGbada/orca && claude plugin install orca-docker-gc@orca   # Claude Code
+codex plugin marketplace add HamzaGbada/orca && codex plugin add orca-docker-gc@orca         # Codex
 ```
 
 Then ask your agent "what is using my Docker disk?" or "clean up Docker".

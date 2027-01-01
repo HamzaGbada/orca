@@ -145,7 +145,7 @@ Orca itself never listens on a TCP port
 
 ## Use with coding agents
 
-The [`docker-disk-cleanup`](plugins/orca/skills/docker-disk-cleanup/SKILL.md) skill
+The [`docker-disk-cleanup`](plugins/orca-docker-gc/skills/docker-disk-cleanup/SKILL.md) skill
 (preview) teaches a coding agent (Claude Code, Codex, or any harness
 reading [Agent Skills](https://agentskills.io)) to answer "my disk is
 full" with Orca: it measures, writes a plan in a temporary directory,
@@ -154,8 +154,8 @@ own terminal. It never deletes, and never uses `docker … prune`,
 `docker rm` or `docker rmi`.
 
 ```sh
-claude plugin marketplace add HamzaGbada/orca && claude plugin install orca@orca   # Claude Code
-codex plugin marketplace add HamzaGbada/orca && codex plugin add orca@orca         # Codex
+claude plugin marketplace add HamzaGbada/orca && claude plugin install orca-docker-gc@orca   # Claude Code
+codex plugin marketplace add HamzaGbada/orca && codex plugin add orca-docker-gc@orca         # Codex
 ```
 
 Other ways to install (copy, release asset, `npx skills`) and the

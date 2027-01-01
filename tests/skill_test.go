@@ -22,7 +22,7 @@ import (
 // the CLI it describes.
 
 const (
-	pluginDir     = "../plugins/orca"
+	pluginDir     = "../plugins/orca-docker-gc"
 	skillDir      = pluginDir + "/skills/docker-disk-cleanup"
 	agentsSnippet = "../integrations/agents-md/AGENTS.snippet.md"
 )
@@ -338,8 +338,9 @@ func TestSkillSettingsAreValid(t *testing.T) {
 }
 
 // The repository is its own plugin marketplace (step 108.5): Claude Code
-// and Codex install the plugin in plugins/orca/ from .claude-plugin/. Harnesses take a new
-// version as an update, so the plugin carries the latest release's version.
+// and Codex install the plugin in plugins/orca-docker-gc/, listed by
+// .claude-plugin/marketplace.json. Harnesses take a new version as an
+// update, so the plugin carries the latest release's version.
 func TestPluginManifest(t *testing.T) {
 	var plugin struct{ Name, Version string }
 	var market struct {
@@ -365,7 +366,7 @@ func TestPluginManifest(t *testing.T) {
 	if plugin.Version != string(latest[1]) {
 		t.Errorf("plugin.json version %q, latest release in CHANGELOG.md %s", plugin.Version, latest[1])
 	}
-	if len(market.Plugins) != 1 || market.Plugins[0].Name != plugin.Name || market.Plugins[0].Source != "./plugins/orca" {
-		t.Errorf("marketplace.json plugins %+v, want one entry %q with source \"./plugins/orca\"", market.Plugins, plugin.Name)
+	if len(market.Plugins) != 1 || market.Plugins[0].Name != plugin.Name || market.Plugins[0].Source != "./plugins/orca-docker-gc" {
+		t.Errorf("marketplace.json plugins %+v, want one entry %q with source \"./plugins/orca-docker-gc\"", market.Plugins, plugin.Name)
 	}
 }

@@ -50,7 +50,7 @@ archives:
     name_template: "{{ .ProjectName }}-skill"
     formats: [tar.gz]
     files:
-      - src: plugins/orca/skills/docker-disk-cleanup/*
+      - src: plugins/orca-docker-gc/skills/docker-disk-cleanup/*
         dst: docker-disk-cleanup
         info:
           mtime: "{{ .CommitDate }}"

@@ -185,14 +185,14 @@ there first.
 
 ## 6. With a coding agent
 
-The [skill](../plugins/orca/skills/docker-disk-cleanup/SKILL.md) (preview) makes a
+The [skill](../plugins/orca-docker-gc/skills/docker-disk-cleanup/SKILL.md) (preview) makes a
 coding agent answer Docker disk questions with Orca and hand the deletion
 to you. Install it as a plugin (other ways:
 [integrations/README.md](../integrations/README.md)):
 
 ```sh
-claude plugin marketplace add HamzaGbada/orca && claude plugin install orca@orca   # Claude Code
-codex plugin marketplace add HamzaGbada/orca && codex plugin add orca@orca         # Codex
+claude plugin marketplace add HamzaGbada/orca && claude plugin install orca-docker-gc@orca   # Claude Code
+codex plugin marketplace add HamzaGbada/orca && codex plugin add orca-docker-gc@orca         # Codex
 ```
 
 To block deletions in the harness as well, add the rules of

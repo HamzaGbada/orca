@@ -6,8 +6,8 @@
   },
   "plugins": [
     {
-      "name": "orca",
-      "source": "./plugins/orca",
+      "name": "orca-docker-gc",
+      "source": "./plugins/orca-docker-gc",
       "description": "The docker-disk-cleanup skill: plans and explains Docker cleanup with Orca, never deletes."
     }
   ]

@@ -1,6 +1,6 @@
 # Enforcing the skill's rules in coding agents
 
-The [`docker-disk-cleanup` skill](../plugins/orca/skills/docker-disk-cleanup/SKILL.md)
+The [`docker-disk-cleanup` skill](../plugins/orca-docker-gc/skills/docker-disk-cleanup/SKILL.md)
 tells an agent never to delete: it prepares an Orca plan, and the user runs
 `orca gc --execute` in their own terminal. Instructions can be ignored, so
 there are four layers; only the last two are hard:
@@ -19,31 +19,33 @@ The skill needs the `orca` binary on the agent's `PATH`
 rules below: add them yourself.
 
 **As a plugin (Claude Code, Codex).** This repository is a plugin
-marketplace: `.claude-plugin/marketplace.json` lists one plugin, `orca`,
-in [`plugins/orca/`](../plugins/orca/) (its manifest, icon and README, and
-the skill in `skills/`). Codex reads the same files.
+marketplace: `.claude-plugin/marketplace.json` lists one plugin,
+`orca-docker-gc`, in [`plugins/orca-docker-gc/`](../plugins/orca-docker-gc/)
+(its manifest, icon and README, and the skill in `skills/`). Codex reads
+the same files.
 
 ```sh
-# Claude Code (in a session: /plugin marketplace add HamzaGbada/orca, then /plugin install orca@orca)
+# Claude Code (in a session: /plugin marketplace add HamzaGbada/orca, then /plugin install orca-docker-gc@orca)
 claude plugin marketplace add HamzaGbada/orca
-claude plugin install orca@orca              # --scope project to share it through the repository
+claude plugin install orca-docker-gc@orca    # --scope project to share it through the repository
 claude plugin marketplace update orca        # later: fetch a new version
 
 # Codex
 codex plugin marketplace add HamzaGbada/orca
-codex plugin add orca@orca
+codex plugin add orca-docker-gc@orca
 codex plugin marketplace upgrade orca        # later: fetch a new version
 ```
 
-The skill is then `orca:docker-disk-cleanup` (`/orca:docker-disk-cleanup`
-in Claude Code); both also pick it up from its description. The plugin's
-version is the Orca release whose skill it carries: a harness installs an
-update when it changes. To pin a release, add the marketplace at a tag
-(from the first release with the plugin, after 0.6.0):
+The skill is then `orca-docker-gc:docker-disk-cleanup`
+(`/orca-docker-gc:docker-disk-cleanup` in Claude Code); both also pick it
+up from its description. The plugin's version is the Orca release whose
+skill it carries: a harness installs an update when it changes. To pin a
+release, add the marketplace at a tag (from the first release with the
+plugin, after 0.6.0):
 `claude plugin marketplace add https://github.com/HamzaGbada/orca.git#v0.7.0`,
 `codex plugin marketplace add HamzaGbada/orca --ref v0.7.0`. To try a
-local checkout: `claude --plugin-dir <checkout>/plugins/orca` (this session only), or
-`codex plugin marketplace add <checkout>`.
+local checkout: `claude --plugin-dir <checkout>/plugins/orca-docker-gc`
+(this session only), or `codex plugin marketplace add <checkout>`.
 
 **From the release** (after 0.6.0): `orca-skill.tar.gz`, next to the
 binaries and covered by the signed `checksums.txt`, unpacks to
@@ -62,11 +64,11 @@ tar -xzf orca-skill.tar.gz -C ~/.claude/skills    # Claude Code; Codex: ~/.agent
 | Codex | `~/.agents/skills/docker-disk-cleanup/` | `.agents/skills/docker-disk-cleanup/` |
 
 ```sh
-cp -r plugins/orca/skills/docker-disk-cleanup ~/.claude/skills/
+cp -r plugins/orca-docker-gc/skills/docker-disk-cleanup ~/.claude/skills/
 ```
 
 **With the `skills` installer** (Node.js 22.20 or later):
-`npx skills add https://github.com/HamzaGbada/orca/tree/master/plugins/orca/skills/docker-disk-cleanup -a claude-code -a codex -g`
+`npx skills add https://github.com/HamzaGbada/orca/tree/master/plugins/orca-docker-gc/skills/docker-disk-cleanup -a claude-code -a codex -g`
 (`-g`: for the user; without it, into the current project).
 
 ## Claude Code

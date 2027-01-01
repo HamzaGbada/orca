@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-SKILL = REPO / "plugins" / "orca" / "skills" / "docker-disk-cleanup"
+SKILL = REPO / "plugins" / "orca-docker-gc" / "skills" / "docker-disk-cleanup"
 CLAUDE_RULES = REPO / "integrations" / "claude-code" / "settings.json"
 CODEX_RULES = REPO / "integrations" / "codex" / "orca.rules"
 DIND = "docker:dind"
