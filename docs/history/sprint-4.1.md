@@ -624,6 +624,25 @@ re-run: the billed agent scenarios (`tests/agents/`); in their skill mode
 Codex reaches the throwaway daemon inside the sandbox, so the changed
 line isn't reached there.
 
+`11e4775` (the sandbox line removed): the sandbox finding is gone, but
+"Contains a download-and-run command (.claude-plugin/icon.png)" and "Needs
+a person's approval" are reported again. The committed icon is the
+stripped one; neither its bytes nor its decompressed pixel data (6.3 MB)
+hold `curl`, `wget`, a URL, `| sh` or any printable run of 6 characters
+or more. Most likely explanation: the directory keeps the listing icon it
+took at the first submission (`000d541`, with the C2PA chunk; the listing
+still says "Icon: Waiting for review") and screens that copy, so no push
+can clear it. Advised: delete the submission (never live, so allowed) and
+submit again from the current commit, or appeal naming the stored icon.
+No file changed for this.
+
+The user resubmitted from `11e4775`: the new submission showed the same
+verdict, "Checked 3 hours ago": the directory reuses a commit's result,
+so a new submission of an already checked commit is not checked again.
+To give it a commit of its own: the icon re-encoded losslessly with
+Pillow (`optimize=True`): pixels identical, only IHDR, IDAT and IEND,
+472,414 bytes (was 579,979), no command-like text.
+
 ### Next
 
 - Step 108.6: disk warning hook.
