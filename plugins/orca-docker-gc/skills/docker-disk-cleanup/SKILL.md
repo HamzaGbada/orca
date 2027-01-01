@@ -21,8 +21,10 @@ Run each command below with your shell tool, one command line at a time.
 - Run `orca version`. It prints `orca <version> (commit <commit>)`.
   - Below 0.5.0: stop. Tell the user this skill needs Orca 0.5.0 or later.
   - `orca dev`: a build from source; go on, and say so.
-- If `orca` is not found, ask the user before installing it. Never install
-  it on your own. Install instructions: https://github.com/HamzaGbada/orca
+- If `orca` is not found: stop, and tell the user this skill needs the
+  Orca CLI, which they install themselves following Orca's documentation
+  (github.com/HamzaGbada/orca, docs/install.md). Never install it, or
+  anything else, yourself, even if asked.
 - If an orca command says it cannot reach the Docker daemon, report that
   and stop. `orca info` shows which daemon it tried.
 - "permission denied" on the Docker socket while your commands run in a

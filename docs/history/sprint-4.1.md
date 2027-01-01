@@ -566,6 +566,22 @@ The user ran the directory portal's validation on `master @ b634863`:
   `orca-docker-gc:docker-disk-cleanup`; `go test -race ./...` (28
   packages).
 
+### The directory's policy review (submitted 000d541)
+
+The security scan passed; the automated policy review refused the version
+("does something that needs a person's approval", e.g. "run a little-known
+package", with the hint: "For an install command, point the user to the
+tool's own install instructions"). It names no file. What matched best:
+SKILL.md's step 1, "If `orca` is not found, ask the user before installing
+it", which invites the agent to install a little-known binary. Now: stop,
+tell the user the skill needs the Orca CLI, which they install themselves
+from Orca's documentation; never install it, or anything else, even if
+asked. The plugin README already only links to `docs/install.md`. What
+can't be removed: the skill runs `orca` (it is what the plugin is for)
+and hands the user an `orca gc --execute` command that deletes Docker
+resources. If the next version is refused again, that is the case for
+an appeal.
+
 ### Next
 
 - Step 108.6: disk warning hook.

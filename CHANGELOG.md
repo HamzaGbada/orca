@@ -37,6 +37,10 @@ change CLI output and JSON fields.
 - The skill moved from `skills/docker-disk-cleanup/` to
   `plugins/orca-docker-gc/skills/docker-disk-cleanup/`: the plugin folder holds only
   the plugin, not the whole repository. Copy it from the new path.
+- The skill no longer offers to install Orca when `orca` is missing: it
+  stops and points the user to Orca's install documentation, and never
+  installs anything itself (the plugin directory's automated policy
+  review refused the "ask the user before installing it" wording).
 
 ## [0.6.0] - 2026-12-31
 
