@@ -40,7 +40,10 @@ change CLI output and JSON fields.
 - The skill no longer offers to install Orca when `orca` is missing: it
   stops and points the user to Orca's install documentation, and never
   installs anything itself (the plugin directory's automated policy
-  review refused the "ask the user before installing it" wording).
+  review refused the "ask the user before installing it" wording). The
+  plugin's README no longer shows marketplace and plugin install commands
+  (the directory installs it; the repository README and
+  `integrations/README.md` keep them).
 
 ## [0.6.0] - 2026-12-31
 
